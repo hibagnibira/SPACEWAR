@@ -1,0 +1,23 @@
+SPACEWAR — Void Fleet Pack 1 (Enemy Fleet) recolored exports
+
+Enemy hull palette:
+- Dark amethyst: #51405F
+- Muted violet:  #82738D
+- Silver:        #B7ADBF
+- Pale silver:   #E5DCEB
+
+Other recolors:
+- Engine glow: pale cyan, based on #A5F3FC
+- Shields: lavender #D5C5FF with pale highlights
+- Weapon energy accents: pale cyan #A5F3FC
+- Projectiles: pale gold #FFE680 with lighter/darker gold shades
+- Destruction animations: ORIGINAL COLORS, unchanged
+
+Scope:
+- Recolored PNG exports in Base, Engine, Shield, Weapons, and Projectiles.
+- Original Aseprite source files are preserved unchanged.
+- Preview assets are preserved unchanged.
+- Destruction PNGs are preserved unchanged.
+- Original uploaded ZIP was not modified.
+
+Please review the recolored PNGs in-game before replacing any existing project assets.

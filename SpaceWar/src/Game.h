@@ -46,6 +46,7 @@
 #include "EnemyProjectile.h"
 #include "EnemyBomber.h"
 #include "Bomb.h"
+#include "SpaceBackground.h"
 
 enum class GameState
 {
@@ -72,6 +73,7 @@ private:
 
     Player   m_player; // Game owns the Player instance
     Camera2D m_camera; // Game owns and manages the Camera2D instance
+    SpaceBackground m_background; // Hybrid infinite backdrop (textures + decor)
 
     // Starfield decoration scattered across the world
     struct Star

@@ -97,6 +97,7 @@
     <ClCompile Include="src\Asteroid.cpp" />
     <ClCompile Include="src\Boss.cpp" />
     <ClCompile Include="src\AssetManager.cpp" />
+    <ClCompile Include="src\SpaceBackground.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Game.h" />
@@ -111,6 +112,7 @@
     <ClInclude Include="src\Asteroid.h" />
     <ClInclude Include="src\Boss.h" />
     <ClInclude Include="src\AssetManager.h" />
+    <ClInclude Include="src\SpaceBackground.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

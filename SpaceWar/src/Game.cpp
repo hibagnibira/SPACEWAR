@@ -16,6 +16,13 @@ constexpr int   DEBUG_DAMAGE_KEY = KEY_F1;
 constexpr float DEBUG_DAMAGE_AMOUNT = 10.0f;
 
 // ----------------------------------------------------------------------------
+// Playable World Dimensions — enormous explorable space (10x linear scale).
+// Enemies, stones, bombs and decor all derive from m_worldWidth/Height.
+// ----------------------------------------------------------------------------
+constexpr float WORLD_WIDTH  = 24000.0f;
+constexpr float WORLD_HEIGHT = 18000.0f;
+
+// ----------------------------------------------------------------------------
 // Healing Stone Spawning (initial balancing values)
 // ----------------------------------------------------------------------------
 // No stones spawn while player health is above 50% — the timer re-checks
@@ -71,10 +78,11 @@ constexpr int ENEMY3_KILL_SCORE = 300; // Bomber: substantial bonus, above Types
 Game::Game(int screenWidth, int screenHeight)
     : m_screenWidth(screenWidth)
     , m_screenHeight(screenHeight)
-    , m_worldWidth(2400.0f)
-    , m_worldHeight(1800.0f)
-    , m_player({ 1200.0f, 900.0f }, 2400.0f, 1800.0f) // Spawn at center of arena
+    , m_worldWidth(WORLD_WIDTH)
+    , m_worldHeight(WORLD_HEIGHT)
+    , m_player({ WORLD_WIDTH * 0.5f, WORLD_HEIGHT * 0.5f }, WORLD_WIDTH, WORLD_HEIGHT) // Spawn at center of arena
     , m_camera{ 0 }
+    , m_background(m_screenWidth, m_screenHeight, m_worldWidth, m_worldHeight)
     , m_stoneSpawnTimer(0.0f)
     , m_testEnemy({ 1300.0f, 620.0f })  // just above initial view, inside world
     , m_testEnemy2({ 1050.0f, 1150.0f }) // inside world, away from player spawn
@@ -90,8 +98,9 @@ Game::Game(int screenWidth, int screenHeight)
     , m_t1Kills(0)
     , m_t2Kills(0)
 {
-    // Deterministic starfield generation (stable across runs)
-    constexpr int STAR_COUNT = 400;
+    // Deterministic starfield generation (stable across runs).
+    // Scaled up for the enlarged world; Draw() frustum-culls off-screen stars.
+    constexpr int STAR_COUNT = 8000;
     m_stars.reserve(STAR_COUNT);
 
     unsigned int seed = 1337u;
@@ -148,6 +157,9 @@ void Game::Init()
 void Game::Update(float dt)
 {
     if (dt <= 0.0f) return;
+
+    // Ambient background animation time + shooting stars
+    m_background.Update(dt, m_camera);
 
     // 1. Update player (player reads camera to calculate world-space mouse target)
     m_player.Update(dt, m_camera);
@@ -511,27 +523,30 @@ void Game::Draw()
     // --------------------------------------------------------------------
     BeginMode2D(m_camera);
 
-    // Starfield
-    for (const Star& star : m_stars)
-    {
-        DrawCircleV(star.position, star.radius, Color{ 190, 215, 255, star.alpha });
-    }
+    // Hybrid infinite backdrop: tiled atmosphere + star layer with parallax,
+    // then fixed nebula/planet decor — all behind gameplay.
+    m_background.Draw(m_camera);
 
-    // World background grid
-    constexpr int gridSize = 80;
-    const Color gridColor = Color{ 45, 90, 150, 255 };
-
-    for (int x = 0; x <= static_cast<int>(m_worldWidth); x += gridSize)
+    // Starfield — frustum-culled: only stars inside the visible world
+    // rectangle are drawn (thousands exist across the enlarged world).
     {
-        DrawLine(x, 0, x, static_cast<int>(m_worldHeight), gridColor);
-    }
-    for (int y = 0; y <= static_cast<int>(m_worldHeight); y += gridSize)
-    {
-        DrawLine(0, y, static_cast<int>(m_worldWidth), y, gridColor);
-    }
+        const float halfViewW = m_camera.offset.x / m_camera.zoom;
+        const float halfViewH = m_camera.offset.y / m_camera.zoom;
+        const float viewMinX = m_camera.target.x - halfViewW;
+        const float viewMaxX = m_camera.target.x + halfViewW;
+        const float viewMinY = m_camera.target.y - halfViewH;
+        const float viewMaxY = m_camera.target.y + halfViewH;
 
-    // World boundary border (red outline)
-    DrawRectangleLinesEx(Rectangle{ 0.0f, 0.0f, m_worldWidth, m_worldHeight }, 4.0f, Fade(RED, 0.6f));
+        for (const Star& star : m_stars)
+        {
+            if (star.position.x < viewMinX || star.position.x > viewMaxX ||
+                star.position.y < viewMinY || star.position.y > viewMaxY)
+            {
+                continue;
+            }
+            DrawCircleV(star.position, star.radius, Color{ 190, 215, 255, star.alpha });
+        }
+    }
 
     // Mouse target reticle in world space
     const Vector2 mouseWorldPos = GetScreenToWorld2D(GetMousePosition(), m_camera);
