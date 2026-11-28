@@ -33,6 +33,16 @@ constexpr float HEALING_STONE_SPAWN_INTERVAL_LOW  = 3.0f;  // health <= 30%
 constexpr float HEALING_STONE_MIN_PLAYER_DISTANCE = 100.0f; // world units
 constexpr int   HEALING_STONE_MAX_SPAWN_ATTEMPTS  = 20;
 
+// ----------------------------------------------------------------------------
+// Camera shake (world-px amplitude added per event, clamped, decays out)
+// ----------------------------------------------------------------------------
+constexpr float SHAKE_BIG_GUN = 1.2f;  // BigSpaceGun firing — very subtle
+constexpr float SHAKE_ROCKET  = 0.5f;  // each paired rocket burst — near-imperceptible
+constexpr float SHAKE_DEATH   = 4.0f;  // player death explosion — brief, controlled
+constexpr float SHAKE_BOMB    = 2.5f;  // bomb blast reaching the player
+constexpr float SHAKE_MAX     = 5.0f;  // overlap ceiling: events can't stack past this
+constexpr float SHAKE_DECAY   = 6.0f;  // exponential decay rate (~0.35s tail)
+
 // Contact damage dealt by enemies (matches prototype: enemy contact = 10%)
 constexpr float ENEMY_CONTACT_DAMAGE = 10.0f;
 
@@ -40,8 +50,8 @@ constexpr float ENEMY_CONTACT_DAMAGE = 10.0f;
 constexpr float ENEMY1_PROJ_DAMAGE = 2.0f;
 constexpr float ENEMY2_PROJ_DAMAGE = 5.0f;
 // Bomber bomb explosion: AoE hit at detonation, applied once per bomb.
-// Radius lives in Bomb.h (BOMB_EXPLOSION_RADIUS, shared with warning).
-constexpr float BOMB_EXPLOSION_DAMAGE = 20.0f;
+// Damage constant lives in Bomb.h (BOMB_EXPLOSION_DAMAGE) alongside the
+// radius and warning timing it shares with the blast visuals.
 constexpr Color ENEMY1_PROJ_COLOR = { 230, 60, 60, 255 };   // Type 1 red
 constexpr Color ENEMY2_PROJ_COLOR = { 255, 150, 50, 255 };  // Type 2 orange
 
@@ -53,8 +63,10 @@ constexpr float ENEMY_SPAWN_MIN_ENEMY_DIST  = 180.0f; // px between the two enem
 constexpr float ENEMY_SPAWN_VIEW_MARGIN = 80.0f;      // world-edge inset for spawns
 constexpr int   ENEMY_SPAWN_MAX_ATTEMPTS = 30;
 
-// Damage dealt to an enemy per player bullet hit
-constexpr float ENEMY_BULLET_DAMAGE = 1.0f;
+// Damage dealt to an enemy per player bullet hit, per weapon.
+// Indexed by Player::WeaponType (AutoCannon, BigSpaceGun, Rocket, Zapper).
+// Rocket/Zapper values are PER PROJECTILE: each rocket/prong carries it.
+constexpr float PLAYER_WEAPON_DAMAGE[4] = { 1.0f, 3.0f, 1.0f, 1.0f };
 
 // ----------------------------------------------------------------------------
 // Bomber (Type 3) initial spawn — one instance ANYWHERE in the world.
@@ -75,6 +87,24 @@ constexpr int ENEMY1_KILL_SCORE = 100;
 constexpr int ENEMY2_KILL_SCORE = 200;
 constexpr int ENEMY3_KILL_SCORE = 300; // Bomber: substantial bonus, above Types 1/2
 
+namespace
+{
+    // Shield-tint colors for impact FX — matches each shield's activation
+    // pulse accent. The stone pickup grants both healing bubbles at once,
+    // so it reports a single kind; warm gold reads as "healing" and matches
+    // the outer bubble's accent.
+    Color ShieldImpactColor(PlayerShieldKind kind)
+    {
+        switch (kind)
+        {
+        case PlayerShieldKind::Stone:       return Color{ 255, 205, 90, 255 };  // warm gold
+        case PlayerShieldKind::Directional: return Color{ 120, 255, 150, 255 }; // shield green
+        case PlayerShieldKind::Boost:       return Color{ 140, 225, 255, 255 }; // shield cyan
+        default:                            return Color{ 255, 255, 255, 255 };
+        }
+    }
+}
+
 Game::Game(int screenWidth, int screenHeight)
     : m_screenWidth(screenWidth)
     , m_screenHeight(screenHeight)
@@ -82,8 +112,14 @@ Game::Game(int screenWidth, int screenHeight)
     , m_worldHeight(WORLD_HEIGHT)
     , m_player({ WORLD_WIDTH * 0.5f, WORLD_HEIGHT * 0.5f }, WORLD_WIDTH, WORLD_HEIGHT) // Spawn at center of arena
     , m_camera{ 0 }
+    , m_cameraPulseTimer(0.0f)
+    , m_accelZoomOut(0.0f)
+    , m_shakeAmp(0.0f)
+    , m_shakeTime(0.0f)
+    , m_playerWasDead(false)
     , m_background(m_screenWidth, m_screenHeight, m_worldWidth, m_worldHeight)
     , m_stoneSpawnTimer(0.0f)
+    , m_healGlowTimer(0.0f)
     , m_testEnemy({ 1300.0f, 620.0f })  // just above initial view, inside world
     , m_testEnemy2({ 1050.0f, 1150.0f }) // inside world, away from player spawn
     , m_bomber({ 500.0f, 350.0f })       // upper-left world area, far from player
@@ -152,6 +188,9 @@ void Game::Init()
 
     // Enemies wait briefly before starting their AI pursuit
     m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
+
+    // The custom crosshair replaces the OS cursor for aiming clarity.
+    DisableCursor();
 }
 
 void Game::Update(float dt)
@@ -163,6 +202,14 @@ void Game::Update(float dt)
 
     // 1. Update player (player reads camera to calculate world-space mouse target)
     m_player.Update(dt, m_camera);
+
+    // 1a. Death edge: one strong shake as the ship's explosion begins.
+    // Rising-edge detected so it fires exactly once per death.
+    if (m_player.m_isDead && !m_playerWasDead)
+    {
+        AddCameraShake(SHAKE_DEATH);
+    }
+    m_playerWasDead = m_player.m_isDead;
 
     // 2. Spawn a bullet if the player requested one this frame
     if (m_player.m_shotRequested)
@@ -179,6 +226,12 @@ void Game::Update(float dt)
 
     // 3b. Update healing stones (spawn timer, lifetime, collection)
     UpdateHealingStones(dt);
+
+    // 3b2. Collection FX: homing particles, burst rings, player glow
+    UpdateCollectEffects(dt);
+
+    // 3b3. Shield impact FX aging (flash + ripple)
+    UpdateShieldImpacts(dt);
 
     // 3c. Activation delay: at game start and after player respawn, enemies
     // hold position inside the view for ENEMY_ACTIVATION_DELAY seconds
@@ -357,30 +410,154 @@ void Game::UpdateCamera(float dt)
     // Read m_player.m_position directly through class friendship (no getters)
     m_camera.target.x += (m_player.m_position.x - m_camera.target.x) * cameraBlend;
     m_camera.target.y += (m_player.m_position.y - m_camera.target.y) * cameraBlend;
+
+    // Critical-health camera: a sustained severity push-in (system
+    // failure zoom) plus a subtle irregular tremor — system instability,
+    // not a heartbeat. Zoom target = base * (1 + 0.45 * severity) where
+    // severity floors at 0.40 so the effect is visible at the 10%
+    // threshold and reaches ~2.2x at 2% health. The lerp always converges
+    // on a fixed target — zoom can never accumulate or drift.
+    constexpr float CAMERA_BASE_ZOOM = 1.5f;   // matches ctor value
+    constexpr float ZOOM_LERP_SPEED  = 5.0f;   // cinematic ease in/out
+
+    float zoomTarget = CAMERA_BASE_ZOOM;
+    if (m_player.IsCriticalHealth())
+    {
+        m_cameraPulseTimer += dt;
+        const float intensity = m_player.CriticalIntensity();
+        const float severity  = 0.40f + 0.60f * intensity; // 0.40 @10% -> 1.0 @2%
+        zoomTarget = CAMERA_BASE_ZOOM * (1.0f + 0.45f * severity);
+
+        // Critical instability: small multi-frequency tremor applied to
+        // the follow target AFTER the blend, so it reads as vibration
+        // rather than lost tracking. Amplitude grows with severity
+        // (~1.2 -> ~4.7 world units) — controlled, never seasick.
+        const float t = m_cameraPulseTimer;
+        const float jx = std::sin(t * 13.7f) * std::sin(t * 7.3f + 0.8f);
+        const float jy = std::sin(t * 11.1f + 1.7f) * std::sin(t * 5.9f + 2.9f);
+        const float amp = 1.2f + 3.5f * intensity;
+        m_camera.target.x += jx * amp;
+        m_camera.target.y += jy * amp;
+    }
+    else
+    {
+        m_cameraPulseTimer = 0.0f; // restart the tremor clock on re-entry
+    }
+
+    // Acceleration/boost zoom-out: a temporary offset subtracted from
+    // whatever target the critical system produced — never a permanent
+    // baseline change. Grows with real speed while thrusting, extends
+    // further under boost, and is damped to 25% while critical health is
+    // active so the critical push-in stays visually dominant.
+    float accelTarget = 0.0f;
+    if (m_player.m_isThrustingForward && !m_player.m_isDead)
+    {
+        const float spd = std::hypot(m_player.m_velocity.x, m_player.m_velocity.y);
+        const float frac = std::min(1.0f,
+            spd / std::max(m_player.m_speedCap, 1.0f));
+        accelTarget = 0.10f + 0.10f * frac;   // 0.10..0.20 while thrusting
+        if (m_player.m_isAccelerating)
+        {
+            accelTarget += 0.15f;              // boost extends to ~0.35
+        }
+        if (m_player.IsCriticalHealth())
+        {
+            accelTarget *= 0.25f;              // critical zoom-in dominates
+        }
+    }
+    // ~0.5 s cinematic ease toward the target; self-centering on 0 when
+    // thrust stops, so repeated boosts can never accumulate zoom-out.
+    m_accelZoomOut += (accelTarget - m_accelZoomOut) *
+                      (1.0f - std::exp(-2.0f * dt));
+    zoomTarget = std::max(0.6f, zoomTarget - m_accelZoomOut);
+
+    const float zoomBlend = 1.0f - std::exp(-ZOOM_LERP_SPEED * dt);
+    m_camera.zoom += (zoomTarget - m_camera.zoom) * zoomBlend;
+
+    // Camera shake: amplitude decays exponentially toward zero; while
+    // active, a smooth two-axis jitter (summed incommensurate sines —
+    // no per-frame randomness) offsets the follow target. Applied LAST so
+    // it layers on top of follow + critical tremor without fighting them,
+    // and dies out completely — the camera always returns to exact follow.
+    m_shakeAmp *= std::exp(-SHAKE_DECAY * dt);
+    if (m_shakeAmp < 0.05f)
+    {
+        m_shakeAmp = 0.0f;
+    }
+    if (m_shakeAmp > 0.0f)
+    {
+        m_shakeTime += dt;
+        const float jx = std::sin(m_shakeTime * 47.0f) +
+                         0.6f * std::sin(m_shakeTime * 31.0f + 1.3f);
+        const float jy = std::sin(m_shakeTime * 41.0f + 2.1f) +
+                         0.6f * std::sin(m_shakeTime * 29.0f + 0.7f);
+        m_camera.target.x += jx * m_shakeAmp * 0.4f;
+        m_camera.target.y += jy * m_shakeAmp * 0.4f;
+    }
+}
+
+void Game::AddCameraShake(float intensity)
+{
+    // Events add amplitude but the total is clamped — simultaneous impacts
+    // can never produce runaway shake, only a capped stronger jolt.
+    m_shakeAmp = std::min(m_shakeAmp + intensity, SHAKE_MAX);
 }
 
 void Game::SpawnPlayerBullet()
 {
-    // Facing direction from the ship's rotation convention:
-    // 0 radians = facing right, nose at +x, rear at -x.
+    // No weapon selected -> no projectile (startup/respawn standalone hull).
+    if (m_player.m_weapon == Player::WeaponType::None)
+    {
+        return;
+    }
+
+    // Weapons always fire along the ship's facing direction (nose forward).
+    // Each bullet spawns at its own muzzle port so multi-barrel weapons
+    // (Rocket burst, Zapper twin prongs) emerge from the right barrels.
     const Vector2 facing = { std::cos(m_player.m_rotation), std::sin(m_player.m_rotation) };
-
-    // Back mode: spawn at rear, fire opposite facing.
-    // Front mode: spawn at nose, fire along facing.
-    const bool frontMode = m_player.m_frontShooting;
-    const float spawnOffset = frontMode ? 24.0f : 20.0f; // nose vs rear offset
-    const float dirSign = frontMode ? 1.0f : -1.0f;
-
-    const Vector2 spawnPos = { m_player.m_position.x + facing.x * dirSign * spawnOffset,
-                               m_player.m_position.y + facing.y * dirSign * spawnOffset };
 
     // Shooting velocity + player's current velocity captured at this moment
     // (includes acceleration velocity while boosting).
-    const Vector2 shootDir = { facing.x * dirSign, facing.y * dirSign };
-    const Vector2 bulletVelocity = { shootDir.x * BULLET_SPEED + m_player.m_velocity.x,
-                                     shootDir.y * BULLET_SPEED + m_player.m_velocity.y };
+    const Vector2 bulletVelocity = { facing.x * BULLET_SPEED + m_player.m_velocity.x,
+                                     facing.y * BULLET_SPEED + m_player.m_velocity.y };
 
-    m_bullets.emplace_back(spawnPos, bulletVelocity);
+    // Projectile sprite follows the selected weapon (Player owns the textures)
+    const int weaponIndex = static_cast<int>(m_player.m_weapon);
+    const Texture2D* projSprite = &m_player.m_projectileTextures[weaponIndex];
+    const int projFrames = projSprite->width / static_cast<int>(BULLET_CELL);
+    const float bulletDamage = PLAYER_WEAPON_DAMAGE[weaponIndex];
+
+    Vector2 muzzles[6];
+    const int muzzleCount = m_player.MuzzleWorldPositions(muzzles, 6);
+
+    if (m_player.m_weapon == Player::WeaponType::Rocket)
+    {
+        // Paired bursts: m_shotBarrel selects the port pair; the left and
+        // right rockets of the pair fire simultaneously from their own
+        // muzzles. Ports are ordered [L1,R1, L2,R2, L3,R3]. Each rocket
+        // carries the weapon's per-projectile damage independently.
+        const int pair = std::min(m_player.m_shotBarrel, 2);
+        m_bullets.emplace_back(muzzles[pair * 2],     bulletVelocity, projSprite, projFrames, bulletDamage);
+        m_bullets.emplace_back(muzzles[pair * 2 + 1], bulletVelocity, projSprite, projFrames, bulletDamage);
+    }
+    else
+    {
+        // Zapper fires both prongs in the same event; single-port weapons
+        // fire one bullet from their center muzzle.
+        for (int i = 0; i < muzzleCount; ++i)
+        {
+            m_bullets.emplace_back(muzzles[i], bulletVelocity, projSprite, projFrames, bulletDamage);
+        }
+    }
+
+    // Per-weapon camera kick: only the heavy gun and rockets register —
+    // Zapper and AutoCannon produce no shake. AddCameraShake clamps overlaps.
+    switch (m_player.m_weapon)
+    {
+    case Player::WeaponType::BigSpaceGun: AddCameraShake(SHAKE_BIG_GUN); break;
+    case Player::WeaponType::Rocket:      AddCameraShake(SHAKE_ROCKET);  break;
+    default: break; // Zapper + AutoCannon: no shake
+    }
 }
 
 void Game::UpdateBullets(float dt)
@@ -500,7 +677,11 @@ void Game::UpdateHealingStones(float dt)
         // Collection: stone radius + ship collision radius overlap
         if (it->Overlaps(m_player.m_position, SHIP_COLLISION_RADIUS))
         {
-            m_player.Heal(HEALING_AMOUNT);
+            // Stone grants its heal gradually over the 10s shield
+            // (ActivateStoneShield distributes HEALING_AMOUNT over time)
+            // plus the complete-protection bubble — no instant heal.
+            m_player.ActivateStoneShield(HEALING_AMOUNT);
+            SpawnStoneCollectEffect(it->position);
             it = m_healingStones.erase(it);
             continue;
         }
@@ -548,10 +729,11 @@ void Game::Draw()
         }
     }
 
-    // Mouse target reticle in world space
-    const Vector2 mouseWorldPos = GetScreenToWorld2D(GetMousePosition(), m_camera);
-    DrawCircleLinesV(mouseWorldPos, 10.0f, Color{ 80, 160, 240, 140 });
-    DrawCircleV(mouseWorldPos, 2.0f, Color{ 120, 200, 255, 200 });
+    // (Aiming reticle is drawn in screen space during the HUD pass —
+    // see DrawReticle — so it stays glued to the cursor at any zoom.)
+
+    // Healing glow behind the ship (GameFX.cpp)
+    DrawHealGlow();
 
     // Spaceship
     m_player.Draw();
@@ -567,6 +749,12 @@ void Game::Draw()
     {
         stone.Draw();
     }
+
+    // Collection FX: gold bursts + homing motes (GameFX.cpp)
+    DrawCollectEffects();
+
+    // Shield impacts: brief bright flash, then an expanding ripple that
+    DrawShieldImpacts();
 
     // Test enemy (world space — moves correctly with the camera)
     if (m_enemy1Enabled && !m_testEnemy.IsDestroyed())
@@ -600,6 +788,10 @@ void Game::Draw()
 
     EndMode2D();
 
+    // Critical-health heartbeat: dims the world briefly each beat.
+    // Drawn before the HUD so bars/text stay fully readable.
+    m_player.DrawCriticalHealthFX();
+
     // --------------------------------------------------------------------
     // 2. Screen Space (HUD / UI Outside Camera Mode)
     // --------------------------------------------------------------------
@@ -624,30 +816,38 @@ void Game::Draw()
     m_player.DrawHealthBar();
     m_player.DrawEnergyBar();
 
-    // HUD: current shooting mode (screen space, updates instantly on S)
-    DrawText(TextFormat("SHOOTING MODE: %s", m_player.m_frontShooting ? "FRONT" : "BACK"),
-             20, 116, 16, m_player.m_frontShooting ? YELLOW : LIGHTGRAY);
-
     // HUD: controls guide (update this list when bindings change)
     DrawText("CONTROLS", 20, 260, 18, RAYWHITE);
     DrawText("Mouse             - Move & aim",               20, 286, 14, GRAY);
     DrawText("Left Click        - Toggle Shooting",          20, 304, 14, GRAY);
     DrawText("Left Double-Click - Activate Acceleration",    20, 322, 14, GRAY);
     DrawText("Space             - Accelerate (energy)",      20, 340, 14, GRAY);
-    DrawText("S                 - Switch Shooting Mode",     20, 358, 14, GRAY);
-    DrawText("F1                - Debug damage (temporary)",20, 376, 14, GRAY);
+    DrawText("F1                - Debug damage (temporary)",20, 358, 14, GRAY);
     if (m_player.m_isDead)
     {
-        DrawText("R                - Respawn (temporary)",   20, 394, 14, YELLOW);
+        DrawText("R                - Respawn (temporary)",   20, 376, 14, YELLOW);
     }
 
     // Enemy Type 1/2 runtime toggles + live state (updates on key press)
-    DrawText("1                 - Toggle Enemy Type 1",      20, 412, 14, GRAY);
+    DrawText("1                 - Toggle Enemy Type 1",      20, 394, 14, GRAY);
     DrawText(TextFormat("Type 1: %s", m_enemy1Enabled ? "ENABLED" : "DISABLED"),
-             20, 428, 14, m_enemy1Enabled ? GREEN : RED);
-    DrawText("2                 - Toggle Enemy Type 2",      20, 446, 14, GRAY);
+             20, 410, 14, m_enemy1Enabled ? GREEN : RED);
+    DrawText("2                 - Toggle Enemy Type 2",      20, 428, 14, GRAY);
     DrawText(TextFormat("Type 2: %s", m_enemy2Enabled ? "ENABLED" : "DISABLED"),
-             20, 462, 14, m_enemy2Enabled ? GREEN : RED);
+             20, 444, 14, m_enemy2Enabled ? GREEN : RED);
+    DrawText("E                 - Front + Side Shield",      20, 462, 14, GRAY);
+    DrawText("3                 - AutoCannon",              20, 480, 14, GRAY);
+    DrawText("4                 - BigSpaceGun",             20, 498, 14, GRAY);
+    DrawText("5                 - Rocket",                  20, 516, 14, GRAY);
+    DrawText("6                 - Zapper",                  20, 534, 14, GRAY);
+
+    // Aiming reticle: last HUD element before the GAME OVER overlay so it
+    // stays on top of world + HUD but never covers the death message.
+    // Hidden while dead — there is nothing to aim at.
+    if (!m_player.m_isDead)
+    {
+        DrawReticle();
+    }
 
     // GAME OVER overlay — visible only while the player is dead
     if (m_player.m_isDead)
@@ -793,18 +993,29 @@ void Game::UpdateEnemyContacts()
 
     // Contact damage through the player's general damage path
     // (invulnerability prevents multi-hit during the same overlap).
-    // Type 1 also gets a post-contact retreat flag so it withdraws after
-    // the bump instead of parking on the player — matching Type 2's
-    // transient-contact behavior. Type 2 needs no flag: its offset
-    // intercept point already carries it away after contact.
+    // Shields are consulted first: the threat direction is enemy->player,
+    // so a ram from the covered front/side arcs is absorbed while rear
+    // contact still damages. Type 1 also gets a post-contact retreat flag
+    // so it withdraws after the bump instead of parking on the player —
+    // matching Type 2's transient-contact behavior.
     if (touch1)
     {
         m_testEnemy.m_retreatTimer = ENEMY_RETREAT_DURATION;
-        m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        const Vector2 ramDir1 = { m_player.m_position.x - m_testEnemy.position.x,
+                                  m_player.m_position.y - m_testEnemy.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir1))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
     }
     if (touch2)
     {
-        m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        const Vector2 ramDir2 = { m_player.m_position.x - m_testEnemy2.position.x,
+                                  m_player.m_position.y - m_testEnemy2.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir2))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
     }
 }
 
@@ -865,7 +1076,7 @@ void Game::CheckBulletEnemyHits()
         // A bullet damages at most ONE enemy, then is destroyed
         if (hitKind == 1)
         {
-            m_testEnemy.TakeDamage(ENEMY_BULLET_DAMAGE);
+            m_testEnemy.TakeDamage(bullet.damage);
             bullet.Destroy();
             // Killing blow: award score + kill counter exactly once
             // (destroyed enemies are skipped by future hit checks)
@@ -877,7 +1088,7 @@ void Game::CheckBulletEnemyHits()
         }
         else if (hitKind == 2)
         {
-            m_testEnemy2.TakeDamage(ENEMY_BULLET_DAMAGE);
+            m_testEnemy2.TakeDamage(bullet.damage);
             bullet.Destroy();
             if (m_testEnemy2.IsDestroyed())
             {
@@ -887,7 +1098,7 @@ void Game::CheckBulletEnemyHits()
         }
         else if (hitKind == 3)
         {
-            m_bomber.TakeDamage(ENEMY_BULLET_DAMAGE);
+            m_bomber.TakeDamage(bullet.damage);
             bullet.Destroy();
             // Killing blow: award the Bomber bonus exactly once
             // (destroyed enemies are skipped by future hit checks)
@@ -915,7 +1126,16 @@ void Game::UpdateEnemyProjectiles(float dt)
             if (!proj.IsExpired() &&
                 proj.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
             {
-                proj.ApplyToPlayer(m_player); // projectile carries its own damage
+                PlayerShieldKind blockedBy = PlayerShieldKind::None;
+                proj.ApplyToPlayer(m_player, &blockedBy); // carries its own damage
+                if (blockedBy != PlayerShieldKind::None)
+                {
+                    // Shield ate the shot: flash + ripple at the contact
+                    // point, tinted by whichever shield layer blocked it.
+                    m_shieldImpacts.push_back({
+                        proj.ContactPointOnShip(m_player.m_position, SHIP_COLLISION_RADIUS),
+                        ShieldImpactColor(blockedBy), 0.0f });
+                }
                 proj.Destroy();
             }
         }
@@ -1074,7 +1294,10 @@ void Game::UpdateBombs(float dt)
         // during flight, warning, or the explosion animation itself.
         if (bomb.ConsumeDetonation() && bomb.IsInsideBlast(m_player.m_position))
         {
-            m_player.TakeDamage(BOMB_EXPLOSION_DAMAGE);
+            // Major impact: bomb blast reaching the player kicks the camera
+            // (shielded or not — the explosion itself is the event).
+            AddCameraShake(SHAKE_BOMB);
+            bomb.ApplyBlastToPlayer(m_player);
         }
     }
 

@@ -7,6 +7,170 @@
 #include "Player.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
+
+// ----------------------------------------------------------------------------
+// Hull sprite configuration
+// PNG exports of the Foozle Void Main Ship base damage states, in tier order:
+// Full, Slight, Damaged, Very damaged. All are 48x48 RGBA single sprites.
+// ----------------------------------------------------------------------------
+namespace
+{
+    // All paths are relative to assets/.
+    constexpr const char* HULL_BASE_PATH =
+        "player/Foozle_2DS0011_Void_MainShip/Main Ship/Main Ship - Bases/PNGs/";
+    constexpr const char* FLAME_BASE_PATH =
+        "player/Foozle_2DS0011_Void_MainShip/Main Ship/Main Ship - Engine Effects/PNGs/";
+
+    constexpr const char* HULL_FILES[4] =
+    {
+        "Main Ship - Base - Full health.png",
+        "Main Ship - Base - Slight damage.png",
+        "Main Ship - Base - Damaged.png",
+        "Main Ship - Base - Very damaged.png"
+    };
+
+    // Engine flame strips: 48x48 cells, horizontal layout.
+    // Burst Idle = 7 frames; Supercharged Powering/Idle = 4 frames each.
+    constexpr const char* FLAME_NORMAL_FILE  = "Main Ship - Engines - Burst Engine - Idle.png";
+    constexpr const char* FLAME_SPINUP_FILE  = "Main Ship - Engines - Supercharged Engine - Powering.png";
+    constexpr const char* FLAME_BOOST_FILE   = "Main Ship - Engines - Supercharged Engine - Idle.png";
+
+    // Shield strips: all 64x64-cell horizontal animations under Shields/PNGs.
+    constexpr const char* SHIELD_BASE_PATH =
+        "player/Foozle_2DS0011_Void_MainShip/Main Ship/Main Ship - Shields/PNGs/";
+    constexpr const char* SHIELD_ROUND_FILE  = "Main Ship - Shields - Round Shield.png";          // 12f
+    constexpr const char* SHIELD_INVIN_FILE  = "Main Ship - Shields - Invincibility Shield.png"; // 10f
+    constexpr const char* SHIELD_FRONT_FILE  = "Main Ship - Shields - Front Shield.png";          // 10f
+    constexpr const char* SHIELD_FSIDE_FILE  = "Main Ship - Shields - Front and Side Shield.png"; // 6f
+
+    // Weapon strips: 48x48 cells under Weapons/PNGs. Like the hull they are
+    // nose-up sprites sharing the ship's cell convention -> same +90 deg
+    // facing offset at draw time. Multi-frame strips are fire/recoil anims.
+    constexpr const char* WEAPON_BASE_PATH =
+        "player/Foozle_2DS0011_Void_MainShip/Main Ship/Main Ship - Weapons/PNGs/";
+    constexpr const char* WEAPON_FILES[4] =
+    {
+        "Main Ship - Weapons - Auto Cannon.png",    // KEY 3 (7f)
+        "Main Ship - Weapons - Big Space Gun.png", // KEY 4 (12f)
+        "Main Ship - Weapons - Rockets.png",       // KEY 5 (17f)
+        "Main Ship - Weapons - Zapper.png"         // KEY 6 (14f)
+    };
+    constexpr float WEAPON_CELL = 48.0f;
+    constexpr float WEAPON_FPS = 18.0f;  // fire animation speed
+    // Muzzle ports in 48px weapon-cell coords (nose-up: forward = -y),
+    // measured from each weapon sprite's barrel tips:
+    //   AutoCannon 1 port, BigSpaceGun 1 port, Rocket 6 ports (3 left/right
+    //   pairs, ordered [L1,R1, L2,R2, L3,R3]), Zapper 2 ports.
+    constexpr Vector2 WEAPON_MUZZLE_PORTS[4][6] =
+    {
+        { { 24.0f, 14.0f } },                                            // AutoCannon
+        { { 24.0f,  7.0f } },                                            // BigSpaceGun
+        { { 17.0f, 17.0f }, { 30.0f, 17.0f },   // Rocket pair 1 (inner)
+          { 13.0f, 21.0f }, { 34.0f, 21.0f },   // Rocket pair 2 (middle)
+          {  9.0f, 25.0f }, { 38.0f, 25.0f } }, // Rocket pair 3 (outer)
+        { { 16.0f,  9.0f }, { 31.0f,  9.0f } }                          // Zapper
+    };
+    constexpr int WEAPON_MUZZLE_COUNT[4] = { 1, 1, 6, 2 };
+    constexpr int   ROCKET_PORT_PAIRS = 3;
+    constexpr float ROCKET_BURST_INTERVAL = 0.2f; // 200 ms between paired bursts
+
+    // Weapon mounting: each sprite's art center (measured from frame 0,
+    // 48px cell coords) is shifted onto the nose line WEAPON_MOUNT_CELL_Y,
+    // forward of the hull body. The weapon reads as hardware attached to
+    // the bow instead of an opaque block covering the ship's center.
+    constexpr Vector2 WEAPON_ART_CENTER[4] = {
+        { 23.5f, 23.0f }, // AutoCannon
+        { 23.5f, 17.5f }, // BigSpaceGun
+        { 23.5f, 26.5f }, // Rocket
+        { 23.5f, 19.5f }  // Zapper
+    };
+    constexpr float WEAPON_MOUNT_CELL_Y = 15.0f; // mount line, cell px (nose area)
+    constexpr float WEAPON_CELL_CENTER  = 24.0f;
+
+    // Cell-space delta that moves weapon `index`'s art center onto the
+    // mount line. Used by Draw() (sprite placement) and
+    // MuzzleWorldPositions() (port tracking) so they stay in sync.
+    inline Vector2 WeaponMountDelta(int index)
+    {
+        return { WEAPON_CELL_CENTER - WEAPON_ART_CENTER[index].x,
+                 WEAPON_MOUNT_CELL_Y - WEAPON_ART_CENTER[index].y };
+    }
+
+    // Projectile strips: 32x32 cells, nose-up like the hull. One per weapon,
+    // same ordering as WEAPON_FILES.
+    constexpr const char* PROJECTILE_BASE_PATH =
+        "player/Foozle_2DS0011_Void_MainShip/Main ship weapons/PNGs/";
+    constexpr const char* PROJECTILE_FILES[4] =
+    {
+        "Main ship weapon - Projectile - Auto cannon bullet.png", // 3 (4f)
+        "Main ship weapon - Projectile - Big Space Gun.png",     // 4 (10f)
+        "Main ship weapon - Projectile - Rocket.png",            // 5 (3f)
+        "Main ship weapon - Projectile - Zapper.png"             // 6 (8f)
+    };
+    constexpr float PROJECTILE_CELL = 32.0f;
+
+    // Render tuning
+    constexpr float SHIP_SCALE = 1.15f;          // hull + flame uniform scale (~+15%)
+
+    // Shield effect tuning
+    constexpr float STONE_SHIELD_DURATION = 10.0f;  // healing-stone bubble lifetime
+    constexpr float DIR_SHIELD_DURATION   = 4.0f;   // E-key shield active time
+    constexpr float DIR_SHIELD_COOLDOWN   = 8.0f;   // E-key cooldown (independent of energy)
+    constexpr float SHIELD_CELL = 64.0f;            // frame cell size in source px
+    constexpr float SHIELD_FPS = 12.0f;             // shield animation speed
+    // Per-shield scales chosen so each bubble hugs the ~33px-wide ship sprite
+    constexpr float SHIELD_ROUND_SCALE  = 1.30f;    // ~65px bubble around ship
+    constexpr float SHIELD_INVIN_SCALE  = 1.25f;    // ~40px rune fitted to hull
+    constexpr float SHIELD_DIR_SCALE    = 1.30f;    // front+side arc
+    constexpr float FRONT_SHIELD_SCALE  = 1.15f;    // parachute canopy
+    // Ship-space anchors (facing-right convention, world px after SHIP_SCALE):
+    // hull content nose sits ~16px ahead of center; attach points sit slightly
+    // inside so connector lines kiss the hull with no visible gap.
+    constexpr Vector2 SHIP_NOSE  = { 16.0f, 0.0f };
+    constexpr Vector2 SHIP_FRONT = { 14.0f, 0.0f };
+    // Directional block threshold: a threat is "frontal" when the cosine of
+    // the angle between its travel direction and the ship's nose is below
+    // this value — i.e. anything except a rear ~120-degree cone damages.
+    constexpr float SHIELD_BLOCK_DOT = 0.5f;
+
+    // Hull sprite faces UP natively; +90 deg aligns its nose with the
+    // atan2 facing convention (0 deg = facing right). raylib rotates in
+    // degrees while m_rotation is radians — converted at draw time.
+    constexpr float SPRITE_FACING_OFFSET_DEG = 90.0f;
+    constexpr float FLAME_CELL = 48.0f;          // frame cell size in source px
+    constexpr float FLAME_FPS = 12.0f;           // animation speed, FPS-independent
+    // Rear nozzle position in ship space (facing-right convention, unscaled px).
+    // Hull art content spans ~x[9..38] of the 48px cell -> rear edge ~= -15 from center.
+    constexpr Vector2 NOZZLE_LOCAL = { -15.0f, 0.0f };
+    // Point inside each flame cell pinned to the nozzle: top-center of the
+    // exhaust sprite so the flame begins at the engine and trails backward.
+    constexpr Vector2 FLAME_ATTACH = { 24.0f, 26.0f };
+
+    // Mirrors SpaceBackground::LoadTextureSafe: try assets/ first, then the
+    // ../../assets/ fallback used when running from a build output directory.
+    Texture2D LoadPlayerTexture(const std::string& relativePath)
+    {
+        const std::string rootPath = std::string("assets/") + relativePath;
+        if (FileExists(rootPath.c_str()))
+        {
+            return LoadTexture(rootPath.c_str());
+        }
+
+        const std::string debugPath = std::string("../../") + rootPath;
+        return LoadTexture(debugPath.c_str());
+    }
+
+    Texture2D LoadHullTexture(int index)
+    {
+        return LoadPlayerTexture(std::string(HULL_BASE_PATH) + HULL_FILES[index]);
+    }
+
+    Texture2D LoadFlameTexture(const char* fileName)
+    {
+        return LoadPlayerTexture(std::string(FLAME_BASE_PATH) + fileName);
+    }
+}
 
 // ----------------------------------------------------------------------------
 // Helper: 2D Vector Rotation
@@ -47,13 +211,94 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
     , m_isShooting(false)
     , m_fireTimer(0.0f)
     , m_shotRequested(false)
-    , m_frontShooting(false)   // default: Back Shooting
     , m_health(PLAYER_STARTING_HEALTH)
     , m_isDead(false)
     , m_spawnPosition(startPosition)
     , m_invulnerabilityTimer(0.0f)
+    , m_damageFlashTimer(0.0f)
+    , m_criticalFXTimer(0.0f)
+    , m_criticalSlowFactor(1.0f)
+    , m_flameFrame(0)
+    , m_flameTimer(0.0f)
+    , m_flameMode(0)
+    , m_stoneShieldFade(0.0f)
+    , m_boostShieldFade(0.0f)
+    , m_dirShieldFade(0.0f)
+    , m_weapon(WeaponType::None) // standalone hull until a weapon key is pressed
+    , m_weaponFrame(0)
+    , m_weaponTimer(0.0f)
+    , m_weaponFiring(false)
+    , m_burstBarrel(0)
+    , m_burstTimer(0.0f)
+    , m_shotBarrel(0)
 {
+    for (int i = 0; i < 4; ++i)
+    {
+        m_hullTextures[i] = LoadHullTexture(i);
+    }
+
+    m_flameNormal = LoadFlameTexture(FLAME_NORMAL_FILE);
+    m_flameSpinUp = LoadFlameTexture(FLAME_SPINUP_FILE);
+    m_flameBoost  = LoadFlameTexture(FLAME_BOOST_FILE);
+
+    m_shieldRound        = LoadPlayerTexture(std::string(SHIELD_BASE_PATH) + SHIELD_ROUND_FILE);
+    m_shieldInvincibility = LoadPlayerTexture(std::string(SHIELD_BASE_PATH) + SHIELD_INVIN_FILE);
+    m_shieldFront        = LoadPlayerTexture(std::string(SHIELD_BASE_PATH) + SHIELD_FRONT_FILE);
+    m_shieldFrontSide    = LoadPlayerTexture(std::string(SHIELD_BASE_PATH) + SHIELD_FSIDE_FILE);
+
+    for (int i = 0; i < WEAPON_TYPE_COUNT; ++i)
+    {
+        m_weaponTextures[i] = LoadPlayerTexture(std::string(WEAPON_BASE_PATH) + WEAPON_FILES[i]);
+        m_projectileTextures[i] = LoadPlayerTexture(std::string(PROJECTILE_BASE_PATH) + PROJECTILE_FILES[i]);
+        // Pixel-art projectiles: point filtering, no smoothing
+        SetTextureFilter(m_projectileTextures[i], TEXTURE_FILTER_POINT);
+    }
+
+    m_stoneOuterAnim = { 0, 0.0f };
+    m_stoneInnerAnim = { 0, 0.0f };
+    m_boostAnim      = { 0, 0.0f };
+    m_dirAnim        = { 0, 0.0f };
+    m_stoneShieldTimer = 0.0f;
+    m_stoneHealPool = 0.0f;
+    m_stoneHealRate = 0.0f;
+    m_directionalShieldTimer = 0.0f;
+    m_directionalCooldown = 0.0f;
+
+    // Explosion state starts empty/inactive (first death arms it fully)
+    m_explosionCount = 0;
+    m_explosionFlashTimer = 0.0f;
+    m_shockwaveTimer = 0.0f;
+    m_shockwaveAge = -1.0f;
+
+    // Respawn FX state is armed by ArmRespawnFX() (called by Respawn()
+    // and once by the constructor for the initial spawn).
+    ArmRespawnFX();
 }
+
+// ----------------------------------------------------------------------------
+// Destructor
+// Releases every hull texture so no GPU memory leaks on shutdown.
+// ----------------------------------------------------------------------------
+Player::~Player()
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        UnloadTexture(m_hullTextures[i]);
+    }
+    UnloadTexture(m_flameNormal);
+    UnloadTexture(m_flameSpinUp);
+    UnloadTexture(m_flameBoost);
+    UnloadTexture(m_shieldRound);
+    UnloadTexture(m_shieldInvincibility);
+    UnloadTexture(m_shieldFront);
+    UnloadTexture(m_shieldFrontSide);
+    for (int i = 0; i < WEAPON_TYPE_COUNT; ++i)
+    {
+        UnloadTexture(m_weaponTextures[i]);
+        UnloadTexture(m_projectileTextures[i]);
+    }
+}
+
 
 // ----------------------------------------------------------------------------
 // TakeDamage
@@ -71,6 +316,10 @@ void Player::TakeDamage(float damageAmount)
 
     m_health -= damageAmount;
 
+    // Experimental visual feedback: brief red flash on every accepted hit.
+    // Purely cosmetic — gameplay damage math above is unchanged.
+    m_damageFlashTimer = DAMAGE_FLASH_DURATION;
+
     if (m_health <= 0.0f)
     {
         m_health = 0.0f;
@@ -80,6 +329,10 @@ void Player::TakeDamage(float damageAmount)
         m_velocity = { 0.0f, 0.0f };
         m_isThrustingForward = false;
         m_isAccelerating = false;
+
+        // Trigger the death explosion exactly once (TakeDamage early-returns
+        // while dead, so this branch can only run on the lethal hit)
+        SpawnExplosion();
     }
     else
     {
@@ -138,7 +391,37 @@ void Player::DrawHealthBar() const
     }
 
     // Numerical percentage next to the bar
-    DrawText(TextFormat("%d%%", static_cast<int>(m_health)), BAR_X + BAR_WIDTH + 10, BAR_Y - 2, 16, RAYWHITE);
+    // One decimal place so gradual effects (e.g. stone regeneration)
+    // are visible: integer display would sit still for ~0.9 HP of change.
+    // While critical, the readout flashes red on the irregular emergency
+    // pulse and brightens toward death — smooth alpha, no hard blinking.
+    Color pctColor = RAYWHITE;
+    if (IsCriticalHealth())
+    {
+        const float warn = EmergencyPulse();
+        const float sev = CriticalIntensity();
+        const unsigned char a = static_cast<unsigned char>(
+            120.0f + 100.0f * sev + 60.0f * warn * sev);
+        pctColor = Color{ 255, 70, 70, a };
+    }
+    DrawText(TextFormat("%.1f%%", m_health), BAR_X + BAR_WIDTH + 10, BAR_Y - 2, 16, pctColor);
+
+    // Critical emergency frame: a red border around the whole bar that
+    // swells with the warning pulse and severity — readable, not strobing.
+    if (IsCriticalHealth())
+    {
+        const float warn = EmergencyPulse();
+        const float sev = CriticalIntensity();
+        const unsigned char a = static_cast<unsigned char>(
+            60.0f + 120.0f * sev + 80.0f * warn * sev);
+        const int grow = static_cast<int>(2.0f + 3.0f * warn * sev);
+        DrawRectangleLinesEx(
+            Rectangle{ static_cast<float>(BAR_X - grow),
+                       static_cast<float>(BAR_Y - grow),
+                       static_cast<float>(BAR_WIDTH + grow * 2),
+                       static_cast<float>(BAR_HEIGHT + grow * 2) },
+            2.0f, Color{ 255, 40, 40, a });
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -212,11 +495,47 @@ void Player::Respawn(const Camera2D& camera)
     m_fireTimer = 0.0f;
     m_shotRequested = false;
 
-    // Shooting mode resets to Back; continuous fire stays off
-    m_frontShooting = false;
-
     // Invulnerability: immediately vulnerable again after respawn
     m_invulnerabilityTimer = 0.0f;
+    m_damageFlashTimer = 0.0f; // Experimental: clear hit-flash on respawn
+    m_criticalFXTimer = 0.0f; // Critical FX: reset animation phase on respawn
+    m_criticalSlowFactor = 1.0f; // Critical FX: restore full speed on respawn
+
+    // Clear any leftover explosion so the next death starts fresh
+    m_explosionCount = 0;
+    m_explosionFlashTimer = 0.0f;
+    m_shockwaveTimer = 0.0f;
+    m_shockwaveAge = -1.0f;
+
+    // Arm the materialization sequence (shared with the initial spawn).
+    ArmRespawnFX();
+
+    // Weapon fire animation resets to idle frame
+    m_weaponFiring = false;
+    m_weaponFrame = 0;
+    m_weaponTimer = 0.0f;
+
+    // Respawn restores the startup state: standalone hull, no weapon
+    m_weapon = WeaponType::None;
+
+    // Rocket port-pair cycle and shot barrel state reset
+    m_burstBarrel = 0;
+    m_burstTimer = 0.0f;
+    m_shotBarrel = 0;
+
+    // Clear all shield effects and cooldowns for a clean respawn
+    m_stoneShieldTimer = 0.0f;
+    m_stoneHealPool = 0.0f;
+    m_stoneHealRate = 0.0f;
+    m_directionalShieldTimer = 0.0f;
+    m_directionalCooldown = 0.0f;
+    m_stoneOuterAnim = { 0, 0.0f };
+    m_stoneInnerAnim = { 0, 0.0f };
+    m_boostAnim = { 0, 0.0f };
+    m_dirAnim = { 0, 0.0f };
+    m_stoneShieldFade = 0.0f;
+    m_boostShieldFade = 0.0f;
+    m_dirShieldFade = 0.0f;
 
     // Immediately face the current mouse world position
     const Vector2 mouseWorldPos = GetScreenToWorld2D(GetMousePosition(), camera);
@@ -252,6 +571,75 @@ void Player::Update(float dt, const Camera2D& camera)
     {
         m_invulnerabilityTimer -= dt;
     }
+
+    // Experimental damage flash countdown (visual only)
+    if (m_damageFlashTimer > 0.0f)
+    {
+        m_damageFlashTimer -= dt;
+    }
+
+    // Critical-health FX clock: advances only while critical health is
+    // active, resets to zero the moment it ends (heal, death, respawn).
+    // Both critical effects read their phase from this single timer.
+    if (IsCriticalHealth())
+    {
+        m_criticalFXTimer += dt;
+    }
+    else
+    {
+        m_criticalFXTimer = 0.0f;
+    }
+
+    // Critical-health movement penalty: smoothly lerp toward a health-
+    // scaled slowdown while critical and back to normal otherwise.
+    // Intensity ramps 0 at 10% -> 1 at 2% health, so the ship feels
+    // progressively weaker: ~20% slower at the threshold down to ~72%
+    // slower (≈28% of normal power) at the brink. Applied once to the
+    // final speed below — never multiplied per-frame, never stacked on
+    // boost math.
+    const float intensity = CriticalIntensity();
+    // Gate on the critical state itself: intensity alone is 0 both at the
+    // 10% threshold AND during normal health, so without this check the
+    // factor would settle at 0.80 permanently — a constant 20% slowdown.
+    const float slowTarget = IsCriticalHealth()
+        ? 1.0f - (0.20f + 0.52f * intensity) // 0.80 @10% -> 0.28 @2%
+        : 1.0f;                              // full speed when healthy
+    m_criticalSlowFactor += (slowTarget - m_criticalSlowFactor) *
+                            std::min(1.0f, 3.0f * dt);
+
+    // Shield effect timers tick down regardless of dead/alive state so
+    // durations expire naturally; visuals are gated by m_isDead in Draw.
+    if (m_stoneShieldTimer > 0.0f)
+    {
+        m_stoneShieldTimer -= dt;
+    }
+
+    // Healing-stone regeneration: distributes the stone's total heal
+    // evenly across its 10s duration. Never exceeds PLAYER_MAX_HEALTH,
+    // never revives a dead player, and stops when the pool is spent.
+    if (!m_isDead && m_stoneShieldTimer > 0.0f &&
+        m_stoneHealPool > 0.0f && m_health < PLAYER_MAX_HEALTH)
+    {
+        const float tick = std::min(m_stoneHealRate * dt,
+                                    std::min(m_stoneHealPool,
+                                             PLAYER_MAX_HEALTH - m_health));
+        m_health += tick;
+        m_stoneHealPool -= tick;
+    }
+    if (m_directionalShieldTimer > 0.0f)
+    {
+        m_directionalShieldTimer -= dt;
+    }
+    if (m_directionalCooldown > 0.0f)
+    {
+        m_directionalCooldown -= dt;
+    }
+
+    // Explosion particles keep animating after death (before the early return)
+    UpdateExplosion(dt);
+
+    // Respawn materialization FX (harmless while inactive: timer is 0)
+    UpdateRespawnFX(dt);
 
     // Dead players ignore all gameplay input: no movement, acceleration, or shooting.
     // The ship stays frozen at its final position (Draw still renders it).
@@ -334,6 +722,10 @@ void Player::Update(float dt, const Camera2D& camera)
         {
             currentSpeed = m_speedCap * (dist / SLOWING_RADIUS);
         }
+
+        // Critical-health penalty: uniform multiplier on the final speed,
+        // so approach, crawl, reverse-equivalent, and boost all slow alike.
+        currentSpeed *= m_criticalSlowFactor;
 
         m_velocity.x = (diffX / dist) * currentSpeed;
         m_velocity.y = (diffY / dist) * currentSpeed;
@@ -428,24 +820,502 @@ void Player::Update(float dt, const Camera2D& camera)
         m_lastClickTime = -1.0;
     }
 
-    // S key: switch shooting mode once per press (does not affect firing state)
-    if (IsKeyPressed(KEY_S))
+    // Weapon selection: 3=AutoCannon, 4=BigSpaceGun, 5=Rocket, 6=Zapper.
+    // Switching weapons cancels any pending rocket burst so follow-up
+    // shots can't fire from the wrong weapon's muzzles.
+    if (IsKeyPressed(KEY_THREE))
     {
-        m_frontShooting = !m_frontShooting;
+        m_weapon = WeaponType::AutoCannon;
+    }
+    else if (IsKeyPressed(KEY_FOUR))
+    {
+        m_weapon = WeaponType::BigSpaceGun;
+    }
+    else if (IsKeyPressed(KEY_FIVE))
+    {
+        m_weapon = WeaponType::Rocket;
+    }
+    else if (IsKeyPressed(KEY_SIX))
+    {
+        m_weapon = WeaponType::Zapper;
+    }
+    if (IsKeyPressed(KEY_THREE) || IsKeyPressed(KEY_FOUR) ||
+        IsKeyPressed(KEY_FIVE) || IsKeyPressed(KEY_SIX))
+    {
+        m_burstBarrel = 0;
+        m_burstTimer = 0.0f;
+    }
+
+    // E key: directional front+side shield. 4s active, then an 8s cooldown
+    // that runs independently of the boost energy system. Blocked while the
+    // shield is already active or still cooling down.
+    if (IsKeyPressed(KEY_E) &&
+        m_directionalShieldTimer <= 0.0f && m_directionalCooldown <= 0.0f)
+    {
+        m_directionalShieldTimer = DIR_SHIELD_DURATION;
+        m_directionalCooldown = DIR_SHIELD_COOLDOWN;
     }
 
     if (m_isShooting)
     {
-        m_fireTimer -= dt;
-        if (m_fireTimer <= 0.0f)
+        if (m_weapon == WeaponType::None)
         {
-            m_fireTimer = FIRE_INTERVAL;
-            m_shotRequested = true; // Game reads this flag (friend) and spawns the bullet
+            // No weapon selected: shooting does nothing. Timers stay
+            // primed so selecting a weapon fires on the next interval.
+            m_fireTimer = 0.0f;
+            m_burstBarrel = 0;
+            m_burstTimer = 0.0f;
+        }
+        else if (m_weapon == WeaponType::Rocket)
+        {
+            // Rocket: repeating sequence of 3 paired bursts. Every
+            // ROCKET_BURST_INTERVAL the left+right ports of pair
+            // m_burstBarrel fire together, then the pair index advances
+            // and wraps after port pair 3. Runs on its own timer while
+            // shooting stays active; independent of FIRE_INTERVAL.
+            m_burstTimer -= dt;
+            if (m_burstTimer <= 0.0f)
+            {
+                m_burstTimer = ROCKET_BURST_INTERVAL;
+                RequestShot(m_burstBarrel);
+                m_burstBarrel = (m_burstBarrel + 1) % ROCKET_PORT_PAIRS;
+            }
+            m_fireTimer = 0.0f; // primed so switching weapons fires instantly
+        }
+        else
+        {
+            m_burstBarrel = 0; // port-pair sequence restarts at pair 1
+            m_fireTimer -= dt;
+            if (m_fireTimer <= 0.0f)
+            {
+                m_fireTimer = FIRE_INTERVAL;
+                RequestShot(0);
+            }
         }
     }
     else
     {
-        m_fireTimer = 0.0f; // Reset so re-activating fires immediately
+        m_fireTimer = 0.0f;   // Reset so re-activating fires immediately
+        m_burstBarrel = 0;    // Shooting off restarts the port sequence
+        m_burstTimer = 0.0f;
+    }
+
+    UpdateFlameAnimation(dt);
+    UpdateShieldAnimations(dt);
+    UpdateWeaponAnimation(dt);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateFlameAnimation
+// Selects and advances the engine flame animation based on movement and boost.
+// Only called for living players (Update returns early when dead).
+//   Stationary  -> hidden, state reset
+//   Moving      -> Burst Engine Idle loop
+//   Boost       -> Supercharged Powering once, then Supercharged Idle loop
+//   Boost ends  -> back to Burst Idle
+// ----------------------------------------------------------------------------
+void Player::UpdateFlameAnimation(float dt)
+{
+    if (!m_isThrustingForward)
+    {
+        m_flameMode = 0;
+        m_flameFrame = 0;
+        m_flameTimer = 0.0f;
+        return;
+    }
+
+    if (m_isAccelerating)
+    {
+        // Entering boost always restarts the spin-up from frame 0
+        if (m_flameMode == 0)
+        {
+            m_flameMode = 1;
+            m_flameFrame = 0;
+            m_flameTimer = 0.0f;
+        }
+    }
+    else if (m_flameMode != 0)
+    {
+        // Boost ended -> restore the normal exhaust
+        m_flameMode = 0;
+        m_flameFrame = 0;
+        m_flameTimer = 0.0f;
+    }
+
+    const Texture2D& anim = (m_flameMode == 0) ? m_flameNormal
+                          : (m_flameMode == 1) ? m_flameSpinUp
+                                               : m_flameBoost;
+    const int frameCount = anim.width / static_cast<int>(FLAME_CELL);
+    const float frameTime = 1.0f / FLAME_FPS;
+
+    m_flameTimer += dt;
+    while (m_flameTimer >= frameTime)
+    {
+        m_flameTimer -= frameTime;
+        ++m_flameFrame;
+
+        if (m_flameMode == 1)
+        {
+            // Spin-up plays exactly once, then hands off to the sustain loop
+            if (m_flameFrame >= frameCount)
+            {
+                m_flameMode = 2;
+                m_flameFrame = 0;
+                m_flameTimer = 0.0f;
+            }
+        }
+        else if (m_flameFrame >= frameCount)
+        {
+            m_flameFrame = 0;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ActivateStoneShield
+// Called by Game when a healing stone is collected. Refreshes (not stacks):
+// recollecting during the effect simply resets the 10s timer to full.
+// ----------------------------------------------------------------------------
+void Player::ActivateStoneShield(float healAmount)
+{
+    m_stoneShieldTimer = STONE_SHIELD_DURATION;
+    // The stone's healing is delivered gradually: total amount spread
+    // evenly across the shield's 10-second lifetime (rate = amount / 10s).
+    m_stoneHealPool = healAmount;
+    m_stoneHealRate = healAmount / STONE_SHIELD_DURATION;
+}
+
+// ----------------------------------------------------------------------------
+// DirectionShieldBlocks
+// Answers "does the E-key directional shield currently stop this threat?"
+// threatTravelDir is the projectile/bomb velocity. The shield covers the
+// front hemisphere plus the flanks: a threat is blocked unless its travel
+// direction points into the rear ~120-degree cone behind the ship.
+// ----------------------------------------------------------------------------
+bool Player::DirectionShieldBlocks(Vector2 threatTravelDir) const
+{
+    if (m_directionalShieldTimer <= 0.0f || m_isDead)
+    {
+        return false;
+    }
+
+    const float dirLen = std::hypot(threatTravelDir.x, threatTravelDir.y);
+    if (dirLen < 0.001f)
+    {
+        return false;
+    }
+
+    // Ship facing in world space (0 rad = facing right, same as m_rotation)
+    const Vector2 facing = { std::cos(m_rotation), std::sin(m_rotation) };
+    const float alignment =
+        (threatTravelDir.x * facing.x + threatTravelDir.y * facing.y) / dirLen;
+
+    // alignment < SHIELD_BLOCK_DOT -> threat travels against the nose
+    // (front/sides) -> blocked. alignment >= threshold -> rear cone -> hits.
+    return alignment < SHIELD_BLOCK_DOT;
+}
+
+// ----------------------------------------------------------------------------
+// ShieldBlocksThreat
+// Single entry point every damage source should consult before applying
+// damage. Returns true when ANY active shield stops the threat:
+//   - Stone shield (healing pickup): full 360-degree protection.
+//   - E-key shield: front hemisphere + flanks (rear cone still damages).
+//   - Boost shield: front hemisphere only, while accelerating.
+// threatTravelDir is the direction damage travels TOWARD the player
+// (projectile/bomb velocity, or enemy->player ram direction for contact).
+// ----------------------------------------------------------------------------
+PlayerShieldKind Player::IdentifyBlockingShield(Vector2 threatTravelDir) const
+{
+    if (m_isDead)
+    {
+        return PlayerShieldKind::None;
+    }
+
+    // Healing-stone bubble: complete protection from every direction.
+    if (m_stoneShieldTimer > 0.0f)
+    {
+        return PlayerShieldKind::Stone;
+    }
+
+    // E-key front+side shield (existing directional rule).
+    if (DirectionShieldBlocks(threatTravelDir))
+    {
+        return PlayerShieldKind::Directional;
+    }
+
+    // Boost front shield: active while accelerating; covers ONLY the
+    // front hemisphere — a threat is frontal when its travel direction
+    // opposes the nose (alignment < 0). Sides and rear still damage.
+    if (m_isAccelerating)
+    {
+        const float dirLen = std::hypot(threatTravelDir.x, threatTravelDir.y);
+        if (dirLen >= 0.001f)
+        {
+            const Vector2 facing = { std::cos(m_rotation), std::sin(m_rotation) };
+            const float alignment =
+                (threatTravelDir.x * facing.x + threatTravelDir.y * facing.y) / dirLen;
+            if (alignment < 0.0f)
+            {
+                return PlayerShieldKind::Boost;
+            }
+        }
+    }
+
+    return PlayerShieldKind::None;
+}
+
+bool Player::ShieldBlocksThreat(Vector2 threatTravelDir) const
+{
+    return IdentifyBlockingShield(threatTravelDir) != PlayerShieldKind::None;
+}
+
+// ----------------------------------------------------------------------------
+// AdvanceShieldAnim
+// Shared frame-stepper for every shield strip: loops at SHIELD_FPS using
+// delta time. Inactive shields are reset by the caller, not here.
+// ----------------------------------------------------------------------------
+void Player::AdvanceShieldAnim(ShieldAnim& anim, const Texture2D& texture, float dt)
+{
+    const int frameCount = texture.width / static_cast<int>(SHIELD_CELL);
+    const float frameTime = 1.0f / SHIELD_FPS;
+
+    anim.timer += dt;
+    while (anim.timer >= frameTime)
+    {
+        anim.timer -= frameTime;
+        ++anim.frame;
+        if (anim.frame >= frameCount)
+        {
+            anim.frame = 0;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateShieldAnimations
+// Drives all four shield animations from their respective active conditions.
+// Only runs for living players (Update returns early when dead).
+//   Stone shields : while m_stoneShieldTimer > 0
+//   Boost shield  : while m_isAccelerating (active boost, not mere movement)
+//   Directional   : while m_directionalShieldTimer > 0
+// Damage invulnerability intentionally shows NO shield visual.
+// ----------------------------------------------------------------------------
+void Player::UpdateShieldAnimations(float dt)
+{
+    // Fade levels: each shield eases toward 1 while active and 0 when its
+    // condition ends — ~0.2 s transitions, frame-rate independent. Draw
+    // multiplies sprite alpha by these, giving smooth appear/disappear.
+    // Protection logic is untouched: fades are visual-only.
+    auto fadeToward = [](float& fade, bool active, float delta)
+    {
+        const float target = active ? 1.0f : 0.0f;
+        fade += (target - fade) * std::min(1.0f, 5.0f * delta);
+        if (fade < 0.001f) fade = 0.0f;
+    };
+    fadeToward(m_stoneShieldFade, m_stoneShieldTimer > 0.0f, dt);
+    fadeToward(m_boostShieldFade, m_isAccelerating, dt);
+    fadeToward(m_dirShieldFade,   m_directionalShieldTimer > 0.0f, dt);
+
+    // Sprite frame animation keeps running while the shield is at all
+    // visible (including the fade-out tail), resets once fully gone.
+    if (m_stoneShieldFade > 0.0f)
+    {
+        AdvanceShieldAnim(m_stoneOuterAnim, m_shieldRound, dt);
+        AdvanceShieldAnim(m_stoneInnerAnim, m_shieldInvincibility, dt);
+    }
+    else
+    {
+        m_stoneOuterAnim = { 0, 0.0f };
+        m_stoneInnerAnim = { 0, 0.0f };
+    }
+
+    if (m_boostShieldFade > 0.0f)
+    {
+        AdvanceShieldAnim(m_boostAnim, m_shieldFront, dt);
+    }
+    else
+    {
+        m_boostAnim = { 0, 0.0f };
+    }
+
+    if (m_dirShieldFade > 0.0f)
+    {
+        AdvanceShieldAnim(m_dirAnim, m_shieldFrontSide, dt);
+    }
+    else
+    {
+        m_dirAnim = { 0, 0.0f };
+    }
+}
+// ----------------------------------------------------------------------------
+// UpdateWeaponAnimation
+// Plays the selected weapon's fire strip once per shot at WEAPON_FPS, then
+// returns to idle frame 0. Only called for living players.
+// ----------------------------------------------------------------------------
+void Player::UpdateWeaponAnimation(float dt)
+{
+    if (!m_weaponFiring || m_weapon == WeaponType::None)
+    {
+        m_weaponFrame = 0;
+        m_weaponTimer = 0.0f;
+        return;
+    }
+
+    const Texture2D& weapon = m_weaponTextures[static_cast<int>(m_weapon)];
+    const int frameCount = weapon.width / static_cast<int>(WEAPON_CELL);
+    const float frameTime = 1.0f / WEAPON_FPS;
+
+    m_weaponTimer += dt;
+    while (m_weaponTimer >= frameTime)
+    {
+        m_weaponTimer -= frameTime;
+        ++m_weaponFrame;
+        if (m_weaponFrame >= frameCount)
+        {
+            m_weaponFrame = 0;
+            m_weaponFiring = false;
+            break;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// RequestShot
+// Flags one shot for Game to spawn (same-frame consumption), records which
+// muzzle barrel it came from, and restarts the weapon fire animation.
+// ----------------------------------------------------------------------------
+void Player::RequestShot(int barrelIndex)
+{
+    m_shotRequested = true;
+    m_shotBarrel = barrelIndex;
+    m_weaponFiring = true;
+    m_weaponFrame = 0;
+    m_weaponTimer = 0.0f;
+}
+
+// ----------------------------------------------------------------------------
+// MuzzleWorldPositions
+// World-space firing points of the selected weapon's barrel ports,
+// transformed by the same cell->ship mapping as the hull (nose-up art +
+// 90 deg facing offset, SHIP_SCALE applied). Game (friend) uses these as
+// the projectile spawn points. Rocket returns 6 ports (3 synchronized
+// left/right pairs), Zapper 2 prongs, other weapons a single center port.
+// ----------------------------------------------------------------------------
+int Player::MuzzleWorldPositions(Vector2* outPositions, int maxCount) const
+{
+    if (m_weapon == WeaponType::None)
+    {
+        return 0; // no weapon -> no muzzle ports
+    }
+    const int weaponIndex = static_cast<int>(m_weapon);
+    const int count = std::min(WEAPON_MUZZLE_COUNT[weaponIndex], maxCount);
+    const Vector2 mountDelta = WeaponMountDelta(weaponIndex);
+
+    for (int i = 0; i < count; ++i)
+    {
+        const Vector2& port = WEAPON_MUZZLE_PORTS[weaponIndex][i];
+        // Ports ride the same forward mount offset as the drawn sprite so
+        // projectiles still emerge from the visible barrel tips.
+        const Vector2 local = {
+            (port.x + mountDelta.x - 24.0f) * SHIP_SCALE,
+            (port.y + mountDelta.y - 24.0f) * SHIP_SCALE
+        };
+        const Vector2 rotated = RotateLocalPoint(local, m_rotation + PI * 0.5f);
+        outPositions[i] = { m_position.x + rotated.x, m_position.y + rotated.y };
+    }
+    return count;
+}
+
+// ----------------------------------------------------------------------------
+// DrawShields
+// Renders every active shield. Order is deliberate so overlapping effects
+// stay distinguishable: the larger Round bubble goes first, then the smaller
+// yellow Invincibility bubble inside it; the boost and directional shields
+// draw last so their directional arcs read clearly over the bubbles.
+// All shields share the hull's rotation so they never spin independently.
+// ----------------------------------------------------------------------------
+void Player::DrawShields() const
+{
+    const float rotDeg = m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG;
+
+    // Draws one shield frame pinned by TWO anchors:
+    //   cellAnchor  - point inside the 64px frame cell (sprite geometry)
+    //   shipAnchor  - point in ship space it attaches to (facing-right, world px)
+    // The frame rotates around the pinned point, so the shield follows the
+    // ship's position AND rotation without drifting or independent spinning.
+    auto drawShield = [&](const Texture2D& tex, const ShieldAnim& anim,
+                          Vector2 cellAnchor, Vector2 shipAnchor, float scale,
+                          Color tint)
+    {
+        // raylib DrawTexturePro places the sprite's ORIGIN point at
+        // (dest.x, dest.y) — dest is NOT the unrotated bounding box.
+        // dest.position = worldAnchor -> cellAnchor lands on worldAnchor
+        // and the frame rotates around it.
+        const float size = SHIELD_CELL * scale;
+        const Vector2 origin = { cellAnchor.x * scale, cellAnchor.y * scale };
+        const Vector2 worldAnchor = {
+            m_position.x + RotateLocalPoint(shipAnchor, m_rotation).x,
+            m_position.y + RotateLocalPoint(shipAnchor, m_rotation).y };
+        const Rectangle src = { anim.frame * SHIELD_CELL, 0.0f,
+                                SHIELD_CELL, SHIELD_CELL };
+        const Rectangle dest = { worldAnchor.x, worldAnchor.y, size, size };
+        // Shields picked up during materialization fade in with the ship
+        Color shieldTint = tint;
+        shieldTint.a = static_cast<unsigned char>(shieldTint.a * MaterializeAlpha());
+        DrawTexturePro(tex, src, dest, origin, rotDeg, shieldTint);
+    };
+
+    // Transition shimmer: peaks mid-fade (both appear and disappear),
+    // blending the sprite toward its accent color — reads as an energy
+    // pulse on activation and a powered-down tint while fading out.
+    // Alpha carries the fade level itself for smooth opacity transitions.
+    auto shieldTint = [](float fade, Color accent) -> Color
+    {
+        const float shimmer = fade * (1.0f - fade) * 4.0f; // 0..1, peaks at 0.5
+        const float k = shimmer * 0.75f;
+        const unsigned char a = static_cast<unsigned char>(fade * 255.0f);
+        return Color{
+            static_cast<unsigned char>(255.0f + (accent.r - 255.0f) * k),
+            static_cast<unsigned char>(255.0f + (accent.g - 255.0f) * k),
+            static_cast<unsigned char>(255.0f + (accent.b - 255.0f) * k),
+            a };
+    };
+
+    // 1-2. Healing-stone pair, both centered on the ship hull.
+    // Warm yellow pulse on the outer bubble, cyan pulse inside it.
+    // cellAnchor = measured content centroid so the ship sits at the true
+    // visual center of each bubble, not the cell's geometric center.
+    if (m_stoneShieldFade > 0.01f)
+    {
+        drawShield(m_shieldRound, m_stoneOuterAnim, { 31.5f, 30.5f }, { 0.0f, 0.0f },
+                   SHIELD_ROUND_SCALE,
+                   shieldTint(m_stoneShieldFade, Color{ 255, 214, 90, 255 }));
+        drawShield(m_shieldInvincibility, m_stoneInnerAnim, { 31.5f, 31.5f }, { 0.0f, 0.0f },
+                   SHIELD_INVIN_SCALE,
+                   shieldTint(m_stoneShieldFade, Color{ 130, 225, 255, 255 }));
+    }
+
+    // 3. Boost front shield: the canopy's connector lines end ~y29 of the
+    // cell; pinning that point just inside the nose makes the three lines
+    // visually attach to the hull with no gap, canopy forward.
+    // Cyan energy pulse on activation, smooth fade when boost ends.
+    if (m_boostShieldFade > 0.01f)
+    {
+        drawShield(m_shieldFront, m_boostAnim, { 31.5f, 29.0f }, { 13.0f, 0.0f },
+                   FRONT_SHIELD_SCALE,
+                   shieldTint(m_boostShieldFade, Color{ 140, 225, 255, 255 }));
+    }
+
+    // 4. Directional front+side shield: its opening/central area is ~(31.5,30)
+    // of the cell; centering that opening on the ship puts the nose inside
+    // the front arc while the open rear clears the engine.
+    // Green energy pulse on activation, smooth fade when the 4s timer ends.
+    if (m_dirShieldFade > 0.01f)
+    {
+        drawShield(m_shieldFrontSide, m_dirAnim, { 31.5f, 30.0f }, { 0.0f, 0.0f },
+                   SHIELD_DIR_SCALE,
+                   shieldTint(m_dirShieldFade, Color{ 120, 255, 150, 255 }));
     }
 }
 // ----------------------------------------------------------------------------
@@ -454,79 +1324,186 @@ void Player::Update(float dt, const Camera2D& camera)
 // ----------------------------------------------------------------------------
 void Player::Draw() const
 {
-    // ------------------------------------------------------------------------
-    // Spaceship Hull Geometry (Local Space, 0 radians = pointing right)
-    // ------------------------------------------------------------------------
-    const Vector2 localNose = { 22.0f,   0.0f };
-    const Vector2 localLeftWing = { -16.0f, -14.0f };
-    const Vector2 localRightWing = { -16.0f,  14.0f };
-    const Vector2 localRearIndent = { -10.0f,   0.0f };
-
-    // Transform local vertices into world space based on position and rotation
-    const Vector2 worldNose = { m_position.x + RotateLocalPoint(localNose, m_rotation).x,
-                                      m_position.y + RotateLocalPoint(localNose, m_rotation).y };
-    const Vector2 worldLeftWing = { m_position.x + RotateLocalPoint(localLeftWing, m_rotation).x,
-                                      m_position.y + RotateLocalPoint(localLeftWing, m_rotation).y };
-    const Vector2 worldRightWing = { m_position.x + RotateLocalPoint(localRightWing, m_rotation).x,
-                                      m_position.y + RotateLocalPoint(localRightWing, m_rotation).y };
-    const Vector2 worldRearIndent = { m_position.x + RotateLocalPoint(localRearIndent, m_rotation).x,
-                                      m_position.y + RotateLocalPoint(localRearIndent, m_rotation).y };
-
-    // ------------------------------------------------------------------------
-    // Thruster Exhaust Rendering
-    // ------------------------------------------------------------------------
-    if (m_isThrustingForward)
+    // Ship + flame are hidden while dead; the explosion takes their place.
+    if (!m_isDead)
     {
-        // Outer flame
-        const Vector2 localFlameTipOuter = { -28.0f, 0.0f };
-        const Vector2 localFlameLeft = { -12.0f, -6.0f };
-        const Vector2 localFlameRight = { -12.0f,  6.0f };
-
-        const Vector2 worldFlameTipOuter = { m_position.x + RotateLocalPoint(localFlameTipOuter, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameTipOuter, m_rotation).y };
-        const Vector2 worldFlameLeft = { m_position.x + RotateLocalPoint(localFlameLeft, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameLeft, m_rotation).y };
-        const Vector2 worldFlameRight = { m_position.x + RotateLocalPoint(localFlameRight, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameRight, m_rotation).y };
-
-        // Inner flame core
-        const Vector2 localFlameTipInner = { -22.0f, 0.0f };
-        const Vector2 localFlameLeftIn = { -12.0f, -3.0f };
-        const Vector2 localFlameRightIn = { -12.0f,  3.0f };
-
-        const Vector2 worldFlameTipInner = { m_position.x + RotateLocalPoint(localFlameTipInner, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameTipInner, m_rotation).y };
-        const Vector2 worldFlameLeftIn = { m_position.x + RotateLocalPoint(localFlameLeftIn, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameLeftIn, m_rotation).y };
-        const Vector2 worldFlameRightIn = { m_position.x + RotateLocalPoint(localFlameRightIn, m_rotation).x,
-                                             m_position.y + RotateLocalPoint(localFlameRightIn, m_rotation).y };
-
-        DrawTriangle(worldFlameTipOuter, worldFlameRight, worldFlameLeft, ORANGE);
-        DrawTriangle(worldFlameTipInner, worldFlameRightIn, worldFlameLeftIn, YELLOW);
+    // ------------------------------------------------------------------------
+    // Hull Sprite Rendering
+    // Selects the damage-state texture from current health:
+    //   76-100% -> Full, 51-75% -> Slight, 26-50% -> Damaged, 1-25% -> Very damaged
+    // Drawn centered on m_position and rotated by m_rotation (0 rad = facing right).
+    // WHITE tint preserves the artwork's original colors.
+    //
+    // NOTE: raylib rotation parameters are in DEGREES, while m_rotation is
+    // radians (atan2). RAD2DEG converts it; +90 deg compensates for the
+    // sprite's native nose-up orientation so it faces the cursor like the
+    // old procedural hull did.
+    // ------------------------------------------------------------------------
+    int hullIndex = 3; // Very damaged (covers 0-25%)
+    if (m_health > 75.0f)
+    {
+        hullIndex = 0; // Full health (76-100%)
     }
-   
+    else if (m_health > 50.0f)
+    {
+        hullIndex = 1; // Slight damage (51-75%)
+    }
+    else if (m_health > 25.0f)
+    {
+        hullIndex = 2; // Damaged (26-50%)
+    }
+
+    // Experimental hit feedback tint (visual only):
+    // - Damage flash: solid red for DAMAGE_FLASH_DURATION after a hit.
+    // - Invulnerability blink: smooth alpha pulse driven by the EXISTING
+    //   m_invulnerabilityTimer (~4 Hz) for the remainder of the window.
+    // The flash takes precedence; normal WHITE tint returns automatically.
+    Color hullTint = WHITE;
+    if (m_invulnerabilityTimer > 0.0f)
+    {
+        const float blink = 0.5f + 0.5f * std::sin(m_invulnerabilityTimer * 25.0f);
+        hullTint.a = static_cast<unsigned char>(70.0f + 185.0f * blink);
+    }
+    if (m_damageFlashTimer > 0.0f)
+    {
+        hullTint = Color{ 255, 70, 70, 255 };
+    }
+
+    // Critical-health red flash: fast blink (~5 Hz) driven by the shared
+    // m_criticalFXTimer. A multiply tint cannot redden dark sprite pixels,
+    // so the flash is an alpha-blended red redraw drawn just below.
+    const bool critFlashOn = IsCriticalHealth() &&
+        std::sin(m_criticalFXTimer * 30.0f) > 0.0f;
+
+    // Materialization: hull/weapon opacity follows the respawn fade-in.
+    // Multiplies whatever tint the hit/invulnerability logic produced.
+    hullTint.a = static_cast<unsigned char>(hullTint.a * MaterializeAlpha());
+
+    // raylib DrawTexturePro places the sprite's ORIGIN point at
+    // (dest.x, dest.y): origin = sprite center -> sprite centers on
+    // m_position and rotates around it.
+    const Texture2D& hull = m_hullTextures[hullIndex];
+    const float hullDrawSize = hull.width * SHIP_SCALE;
+    const Rectangle src = { 0.0f, 0.0f, (float)hull.width, (float)hull.height };
+    const Rectangle dest = { m_position.x, m_position.y, hullDrawSize, hullDrawSize };
+    DrawTexturePro(hull, src, dest,
+                   { hullDrawSize * 0.5f, hullDrawSize * 0.5f },
+                   m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG, hullTint);
+
+    // Critical-health flash layer: redraws the hull sprite blended toward
+    // red (~55% alpha) so dark artwork still reads as a clear red flash.
+    if (critFlashOn)
+    {
+        DrawTexturePro(hull, src, dest,
+                       { hullDrawSize * 0.5f, hullDrawSize * 0.5f },
+                       m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG,
+                       Color{ 255, 30, 30, 140 });
+    }
 
     // ------------------------------------------------------------------------
-    // Draw Spaceship Hull & Cockpit
-    // High-contrast cyan body with crisp white-blue contour.
+    // Weapon Sprite Rendering
+    // Drawn only when a weapon is selected (keys 3-6). At startup/respawn
+    // m_weapon == None and the standalone hull renders alone. Shares the
+    // hull's nose-up cell convention -> identical transform (same +90
+    // deg facing offset) so it mounts and rotates exactly with the ship.
+    // Plays the weapon's fire strip once per shot, idle frame 0 otherwise.
     // ------------------------------------------------------------------------
-    const Color shipHullColor = Color{ 70, 190, 240, 255 }; // Bright Cyan
-    const Color shipLineColor = Color{ 220, 245, 255, 255 }; // Crisp white/blue outline
-    const Color shipCockpitColor = Color{ 15,  30,  60, 255 }; // Dark cockpit window
+    if (m_weapon != WeaponType::None)
+    {
+        const int weaponIndex = static_cast<int>(m_weapon);
+        const Texture2D& weapon = m_weaponTextures[weaponIndex];
+        const int weaponFrame = m_weaponFiring ? m_weaponFrame : 0;
+        const Rectangle weaponSrc = { weaponFrame * WEAPON_CELL, 0.0f,
+                                      WEAPON_CELL, WEAPON_CELL };
+        // Mount offset: shifts the weapon sprite forward onto the nose line
+        // so it attaches to the bow and never covers the hull body. Same
+        // cell->ship transform as MuzzleWorldPositions (+90 deg, SHIP_SCALE).
+        const Vector2 mountDelta = WeaponMountDelta(weaponIndex);
+        const Vector2 mountLocal = { mountDelta.x * SHIP_SCALE,
+                                     mountDelta.y * SHIP_SCALE };
+        const Vector2 mountWorld = RotateLocalPoint(mountLocal, m_rotation + PI * 0.5f);
+        const Rectangle weaponDest = { m_position.x + mountWorld.x,
+                                       m_position.y + mountWorld.y,
+                                       hullDrawSize, hullDrawSize };
+        DrawTexturePro(weapon, weaponSrc, weaponDest,
+                       { hullDrawSize * 0.5f, hullDrawSize * 0.5f },
+                       m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG, hullTint);
 
-    // Two triangles form the arrowhead body
-    DrawTriangle(worldNose, worldLeftWing, worldRearIndent, shipHullColor);
-    DrawTriangle(worldNose, worldRearIndent, worldRightWing, shipHullColor);
+        // Same critical flash layer for the mounted weapon sprite.
+        if (critFlashOn)
+        {
+            DrawTexturePro(weapon, weaponSrc, weaponDest,
+                           { hullDrawSize * 0.5f, hullDrawSize * 0.5f },
+                           m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG,
+                           Color{ 255, 30, 30, 140 });
+        }
+    }
 
-    // Contours
-    DrawLineV(worldNose, worldLeftWing, shipLineColor);
-    DrawLineV(worldLeftWing, worldRearIndent, shipLineColor);
-    DrawLineV(worldRearIndent, worldRightWing, shipLineColor);
-    DrawLineV(worldRightWing, worldNose, shipLineColor);
+    // ------------------------------------------------------------------------
+    // Engine Flame Rendering
+    // Hidden while stationary or dead. Flame frame is pinned at the rear
+    // nozzle (FLAME_ATTACH point) and rotated with the ship, so the exhaust
+    // always trails behind the nose direction.
+    // ------------------------------------------------------------------------
+    // Respawn ignition: while materializing, the engine shows the spin-up
+    // strip as an ignition flame even without thrust input; normal flame
+    // rules resume the moment the sequence ends.
+    const bool materializing = m_respawnTimer > 0.0f;
+    if ((m_isThrustingForward || materializing) && !m_isDead)
+    {
+        Texture2D flame;
+        Rectangle flameSrc;
+        unsigned char flameAlpha = 255;
 
-    // Cockpit center node
-    const Vector2 localCockpit = { 4.0f, 0.0f };
-    const Vector2 worldCockpit = { m_position.x + RotateLocalPoint(localCockpit, m_rotation).x,
-                                   m_position.y + RotateLocalPoint(localCockpit, m_rotation).y };
-    DrawCircleV(worldCockpit, 3.5f, shipCockpitColor);
+        if (materializing)
+        {
+            flame = m_flameSpinUp;
+            const int spinUpFrames = flame.width / static_cast<int>(FLAME_CELL);
+            const float elapsed = RESPAWN_FX_DURATION - m_respawnTimer;
+            const int f = std::min(spinUpFrames - 1,
+                                   static_cast<int>(elapsed * FLAME_FPS));
+            flameSrc = { static_cast<float>(f) * FLAME_CELL, 0.0f,
+                         FLAME_CELL, FLAME_CELL };
+            flameAlpha = static_cast<unsigned char>(255.0f * MaterializeAlpha());
+        }
+        else
+        {
+            flame = (m_flameMode == 0) ? m_flameNormal
+                  : (m_flameMode == 1) ? m_flameSpinUp
+                                       : m_flameBoost;
+            flameSrc = { static_cast<float>(m_flameFrame) * FLAME_CELL, 0.0f,
+                         FLAME_CELL, FLAME_CELL };
+        }
+
+        const float flameSize = FLAME_CELL * SHIP_SCALE;
+
+        // Nozzle position in world space: ship-local rear offset rotated by m_rotation
+        const Vector2 nozzleLocal = { NOZZLE_LOCAL.x * SHIP_SCALE, NOZZLE_LOCAL.y * SHIP_SCALE };
+        const Vector2 nozzle = { m_position.x + RotateLocalPoint(nozzleLocal, m_rotation).x,
+                                 m_position.y + RotateLocalPoint(nozzleLocal, m_rotation).y };
+
+        // raylib DrawTexturePro places the sprite's ORIGIN point at
+        // (dest.x, dest.y): origin = FLAME_ATTACH -> the exhaust's attach
+        // point lands on the nozzle and the frame rotates around it.
+        const Vector2 attach = { FLAME_ATTACH.x * SHIP_SCALE, FLAME_ATTACH.y * SHIP_SCALE };
+        const Rectangle flameDest = { nozzle.x, nozzle.y, flameSize, flameSize };
+
+        DrawTexturePro(flame, flameSrc, flameDest, attach,
+                       m_rotation * RAD2DEG + SPRITE_FACING_OFFSET_DEG,
+                       Color{ 255, 255, 255, flameAlpha });
+    }
+
+    // ------------------------------------------------------------------------
+    // Shield System Rendering
+    // All four shields draw here, above hull+flame, below the death explosion.
+    // ------------------------------------------------------------------------
+    DrawShields();
+
+    // Respawn materialization FX draws above the ship it assembles.
+    DrawRespawnFX();
+    } // !m_isDead
+
+    // Death explosion renders in world space at the death position,
+    // independent of ship rotation and mouse cursor.
+    DrawExplosion();
 }

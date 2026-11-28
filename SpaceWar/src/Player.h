@@ -43,6 +43,10 @@ constexpr float ENERGY_RECHARGE_RATE = 12.5f;    // %/s recharged while inactive
 // count as a double-click (acceleration) instead of two single clicks.
 constexpr double DOUBLE_CLICK_WINDOW = 0.3;
 
+// Which shield layer stopped a threat. Priority order matches
+// Player::IdentifyBlockingShield: stone bubble > E-shield > boost shield.
+enum class PlayerShieldKind { None, Stone, Directional, Boost };
+
 // Shooting interval between automatic shots while continuous fire is on.
 // ~4 shots per second — medium frequency, tune after testing.
 constexpr float FIRE_INTERVAL = 0.25f;
@@ -55,6 +59,10 @@ constexpr float PLAYER_STARTING_HEALTH = 100.0f; // Ships spawn at full health
 
 // Invulnerability duration granted after each non-lethal hit (spec: 1 second)
 constexpr float INVULNERABILITY_DURATION = 1.0f;
+// Experimental: red hit-flash duration (visual only, does not affect damage)
+constexpr float DAMAGE_FLASH_DURATION = 0.15f;
+// Critical health threshold: below-or-equal triggers heartbeat + red blink
+constexpr float CRITICAL_HEALTH_THRESHOLD = 10.0f; // percent (health is 0-100)
 
 class Player
 {
@@ -95,15 +103,216 @@ private:
     bool  m_isShooting;       // True while continuous fire is toggled on
     float m_fireTimer;        // Countdown to the next automatic shot
     bool  m_shotRequested;    // One-frame flag: Game spawns a bullet when set
-    bool  m_frontShooting;    // false = Back mode (default), true = Front mode
 
     // Health & Death State
     float m_health;   // Current health, clamped between 0 and PLAYER_MAX_HEALTH
     bool  m_isDead;   // True once health reaches zero
     Vector2 m_spawnPosition; // Original spawn point, restored on respawn
     float m_invulnerabilityTimer; // Seconds of invulnerability remaining (>0 = protected)
+    float m_damageFlashTimer;     // Experimental: seconds of red hit-flash left (visual only)
+    float m_criticalFXTimer;      // Critical-health FX clock (dt-driven; 0 when not critical)
+    float m_criticalSlowFactor;   // Smoothed 0..1 speed multiplier while critical (1 = normal)
+
+    // Hull damage-state textures, indexed by health tier:
+    // 0 = Full, 1 = Slight, 2 = Damaged, 3 = Very damaged
+    Texture2D m_hullTextures[4];
+
+    // Engine flame animation textures (horizontal 48px-cell strips)
+    Texture2D m_flameNormal;   // Burst Engine - Idle (normal thrust loop)
+    Texture2D m_flameSpinUp;   // Supercharged Engine - Powering (boost start, plays once)
+    Texture2D m_flameBoost;    // Supercharged Engine - Idle (boost sustain loop)
+
+    // Flame playback state (advanced in Update with delta time)
+    int   m_flameFrame;
+    float m_flameTimer;
+    int   m_flameMode;         // 0 = normal, 1 = boost spin-up, 2 = boost sustain
+
+    // Advances the engine flame animation one frame-step. Called from Update.
+    void UpdateFlameAnimation(float dt);
+
+    // True while 0 < health <= CRITICAL_HEALTH_THRESHOLD and the player
+    // is alive. Drives both critical-health visual effects.
+    bool IsCriticalHealth() const;
+
+    // Critical severity 0..1: 0 at the 10% threshold, ramping to 1 at 2%
+    // health, 0 whenever not critical. Scales heartbeat/zoom/slowdown
+    // intensity so near-death feels progressively worse.
+    float CriticalIntensity() const;
+
+    // Irregular emergency-warning pulse 0..1 driven by m_criticalFXTimer:
+    // incommensurate sines summed and thresholded into occasional smooth
+    // blips — system-warning rhythm, not a metronome. Shared by the
+    // screen overlay, vignette, interference flicker, and health bar.
+    float EmergencyPulse() const;
+
+    // ------------------------------------------------------------------------
+    // Death Explosion (fixed-size pool — zero per-frame allocation)
+    // ------------------------------------------------------------------------
+    struct ExplosionParticle
+    {
+        Vector2 position;
+        Vector2 velocity;
+        float   life;
+        float   maxLife;
+        float   size;
+        float   rotation;
+        float   spin;
+        bool    debris; // tumbling hull fragment (rect) vs energy mote (glow dot)
+        Color   color;
+    };
+
+    static constexpr int EXPLOSION_PARTICLE_COUNT = 56;
+
+    ExplosionParticle m_explosion[EXPLOSION_PARTICLE_COUNT];
+    int   m_explosionCount;        // particles currently alive in the pool
+    float m_explosionFlashTimer;   // initial cyan/purple burst duration remaining
+    float m_shockwaveTimer;        // delay before the energy ring fires
+    float m_shockwaveAge;          // ring age in seconds (<0 = not started)
+
+    // ------------------------------------------------------------------------
+    // Respawn Materialization FX (plays once per Respawn() call)
+    // ------------------------------------------------------------------------
+    struct RespawnParticle
+    {
+        float angle;    // orbit direction around the ship
+        float dist;     // current distance from ship center (shrinks = converge)
+        float speed;    // px/s inward travel
+        float life;
+        float maxLife;
+        Color color;
+    };
+
+    static constexpr int RESPAWN_PARTICLE_COUNT = 24;
+
+    // Respawn materialization FX timing (seconds, dt-driven). Shared by
+    // Player.cpp (Respawn arming, flame ignition) and PlayerFX.cpp.
+    static constexpr float RESPAWN_FX_DURATION    = 1.10f;
+    static constexpr float RESPAWN_FLASH_DURATION = 0.15f;
+    static constexpr float RESPAWN_PARTICLE_TIME  = 0.55f;
+    static constexpr float RESPAWN_RING_DELAY     = 0.72f;
+    static constexpr float RESPAWN_RING_DURATION  = 0.40f;
+
+    RespawnParticle m_respawnParticles[RESPAWN_PARTICLE_COUNT];
+    int   m_respawnParticleCount;
+    float m_respawnTimer;       // materialization countdown (0 = finished)
+    float m_respawnFlashTimer;  // initial cyan/purple burst remaining
+    float m_respawnRingAge;     // final pulse ring age (<0 = not started)
+
+    void UpdateRespawnFX(float dt);
+    void DrawRespawnFX() const;
+    // Arms the materialization sequence (timers + converging motes).
+    // Called by Respawn() and once by the constructor for the initial
+    // spawn — Game (friend) never needs to trigger it directly.
+    void ArmRespawnFX();
+    // Ship opacity 0->1 across the materialization window (smoothstep).
+    // Returns 1.0 whenever the effect is not running.
+    float MaterializeAlpha() const;
+
+    void SpawnExplosion();                  // fills the pool once at death
+    void UpdateExplosion(float dt);         // integrates particles + flash
+    void DrawExplosion() const;             // renders particles + flash
+
+    // ------------------------------------------------------------------------
+    // Shield System (four visuals, independently timed)
+    // ------------------------------------------------------------------------
+    struct ShieldAnim
+    {
+        int   frame;
+        float timer;
+    };
+
+    // Shield strip textures — all 64x64-cell horizontal animations
+    Texture2D m_shieldRound;         // stone effect: outer bubble
+    Texture2D m_shieldInvincibility; // stone effect: inner yellow bubble
+    Texture2D m_shieldFront;         // boost: front "parachute" shield
+    Texture2D m_shieldFrontSide;     // E-key: directional front+side shield
+
+    ShieldAnim m_stoneOuterAnim;  // Round Shield   (healing stone, 10s)
+    ShieldAnim m_stoneInnerAnim;  // Invincibility  (healing stone, 10s)
+    ShieldAnim m_boostAnim;       // Front Shield   (while boosting)
+    ShieldAnim m_dirAnim;         // Front+Side     (E-key, 4s)
+
+    // Shield fade levels 0..1: smooth appear/disappear transitions.
+    // Driven in UpdateShieldAnimations; DrawShields multiplies alpha by them.
+    float m_stoneShieldFade;
+    float m_boostShieldFade;
+    float m_dirShieldFade;
+
+    float m_stoneShieldTimer;        // seconds left on the stone effect
+    float m_stoneHealPool;           // HP left to regenerate from the stone
+    float m_stoneHealRate;           // HP/second regen while the stone shield lasts
+    float m_directionalShieldTimer;  // seconds the E-shield stays active
+    float m_directionalCooldown;     // seconds until E-shield can fire again
+
+    void UpdateShieldAnimations(float dt);
+    void AdvanceShieldAnim(ShieldAnim& anim, const Texture2D& texture, float dt);
+    void DrawShields() const;
+
+    // ------------------------------------------------------------------------
+    // Weapon Visual Selection (cosmetic only — firing mechanics unchanged)
+    // ------------------------------------------------------------------------
+    enum class WeaponType
+    {
+        None = -1,        // startup/respawn state: standalone hull, no weapon
+        AutoCannon = 0,
+        BigSpaceGun,
+        Rocket,
+        Zapper
+    };
+    static constexpr int WEAPON_TYPE_COUNT = 4;
+
+    Texture2D  m_weaponTextures[WEAPON_TYPE_COUNT]; // 48px-cell strips, nose-up like hull
+    WeaponType m_weapon;
+
+    // Projectile sprites matching each weapon (32x32-cell strips, nose-up).
+    // Player owns them; Game passes the selected one to each new Bullet.
+    Texture2D  m_projectileTextures[WEAPON_TYPE_COUNT];
+
+    // Weapon fire animation: plays once per shot, dt-based, then resets.
+    int   m_weaponFrame;
+    float m_weaponTimer;
+    bool  m_weaponFiring;
+
+    // Rocket paired-burst cycle: while the Rocket is selected and shooting
+    // is active, a left+right port pair fires every ROCKET_BURST_INTERVAL.
+    // m_burstBarrel is the current port-pair index (0-2, wraps around).
+    int   m_burstBarrel;
+    float m_burstTimer;
+    int   m_shotBarrel;   // port-pair index for the pending shot
+
+    void UpdateWeaponAnimation(float dt);
+    // Flags one shot for Game to spawn: sets m_shotRequested, records which
+    // muzzle barrel it came from, and restarts the weapon fire animation.
+    void RequestShot(int barrelIndex);
+    // Fills outPositions with world-space muzzle positions for the selected
+    // weapon's ports (1 for most, 6 Rocket = 3 left/right pairs, 2 Zapper).
+    // Rocket ports are ordered pair-major: [L1,R1, L2,R2, L3,R3].
+    // Returns the count. Game (friend) calls this when spawning projectiles.
+    int MuzzleWorldPositions(Vector2* outPositions, int maxCount) const;
 
 public:
+    // Activates (or refreshes to full duration) the 10s healing-stone shield
+    // and its health regeneration. healAmount is the TOTAL HP restored,
+    // delivered gradually over the shield's duration (rate = amount / 10s).
+    // Called by Game when a healing stone is collected.
+    void ActivateStoneShield(float healAmount);
+
+    // Directional shield query: returns true when the E-shield is active and
+    // a threat traveling along threatTravelDir (projectile/bomb velocity)
+    // approaches from the front hemisphere — i.e. travel direction opposes
+    // the ship's nose. Rear-hemisphere threats return false and still damage.
+    bool DirectionShieldBlocks(Vector2 threatTravelDir) const;
+
+    // Identifies WHICH active shield stops a threat traveling along
+    // threatTravelDir, or PlayerShieldKind::None when damage gets through.
+    // Same coverage rules and priority order as ShieldBlocksThreat.
+    PlayerShieldKind IdentifyBlockingShield(Vector2 threatTravelDir) const;
+
+    // Combined shield query: true when ANY active shield stops a threat
+    // traveling along threatTravelDir. Covers the stone shield (all
+    // directions), the E-key front+side shield, and the boost front shield.
+    // Callers pass the direction damage travels toward the player.
+    bool ShieldBlocksThreat(Vector2 threatTravelDir) const;
     // ------------------------------------------------------------------------
     // Constructor
     // Initializes the player's position, world limits, and movement physics.
@@ -111,6 +320,9 @@ public:
     Player(Vector2 startPosition = { 400.0f, 300.0f },
         float worldWidth = 800.0f,
         float worldHeight = 600.0f);
+
+    // Releases the hull textures loaded by the constructor.
+    ~Player();
 
     // ------------------------------------------------------------------------
     // Update
@@ -137,6 +349,11 @@ public:
     // Reads m_health internally — no getters needed.
     void DrawHealthBar() const;
 
+    // Critical-health screen effect: subtle heartbeat darkening pulse.
+    // Screen-space overlay drawn by Game after the world, before the HUD.
+    // Active only while 0 < health <= CRITICAL_HEALTH_THRESHOLD and alive.
+    void DrawCriticalHealthFX() const;
+
     // Renders the HUD acceleration energy bar in screen space (fixed position).
     void DrawEnergyBar() const;
 
@@ -146,8 +363,7 @@ public:
 
     // ------------------------------------------------------------------------
     // Draw
-    // Renders the spaceship using 2D geometric primitives.
-    // Also renders thruster exhaust when accelerating.
+    // Renders the hull sprite (damage state from current health) and thruster exhaust.
     // ------------------------------------------------------------------------
     void Draw() const;
 

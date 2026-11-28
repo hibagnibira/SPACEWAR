@@ -25,9 +25,12 @@ constexpr float HEALING_STONE_RADIUS = 8.0f;    // Collision/draw radius
 
 class HealingStone
 {
+    friend class Game; // Game reads position for collection FX + overlap
+
 private:
     Vector2 position;
     float   lifetimeRemaining;
+    float   animTimer; // Drives the 15-frame pickup idle animation
 
 public:
     HealingStone(Vector2 spawnPos);

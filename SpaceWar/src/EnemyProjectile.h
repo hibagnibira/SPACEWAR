@@ -21,9 +21,8 @@
 #pragma once
 
 #include "raylib.h"
+#include "Player.h" // PlayerShieldKind used in ApplyToPlayer signature
 #include <array>
-
-class Player; // forward declaration — damage applied via behavior method
 
 // ----------------------------------------------------------------------------
 // Enemy Projectile & Trail Tuning
@@ -46,6 +45,7 @@ private:
 
     Vector2 position;
     Vector2 velocity;
+    float   speed; // |velocity|, computed once — velocity never changes
     Vector2 spawnPosition;
     float   lifetimeRemaining;
     float   distanceTraveled;
@@ -73,6 +73,12 @@ public:
     bool Touches(Vector2 otherPos, float otherRadius) const;
 
     // Applies this shot's damage through the player's damage path
-    // (respects invulnerability/death rules inside Player::TakeDamage)
-    void ApplyToPlayer(Player& player) const;
+    // (respects invulnerability/death rules inside Player::TakeDamage).
+    // When a shield blocks the shot no damage is dealt; blockedBy (when
+    // non-null) receives which shield layer stopped it for impact FX.
+    void ApplyToPlayer(Player& player, PlayerShieldKind* blockedBy = nullptr) const;
+
+    // World-space point where this shot meets the player's collision
+    // circle — used to place the shield impact flash/ripple.
+    Vector2 ContactPointOnShip(Vector2 shipCenter, float shipRadius) const;
 };

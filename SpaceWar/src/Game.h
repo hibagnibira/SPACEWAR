@@ -40,7 +40,6 @@
 #include "Asteroid.h"
 #include "Boss.h"
 #include "AssetManager.h"
-#include "Bullet.h"
 #include "HealingStone.h"
 #include "EnemyInterceptor.h"
 #include "EnemyProjectile.h"
@@ -57,8 +56,6 @@ enum class GameState
     Victory
 };
 
-#pragma once
-
 #include "raylib.h"
 #include "Player.h"
 
@@ -73,6 +70,17 @@ private:
 
     Player   m_player; // Game owns the Player instance
     Camera2D m_camera; // Game owns and manages the Camera2D instance
+    float m_cameraPulseTimer; // Critical-health tremor clock (dt-driven)
+    float m_accelZoomOut;     // Smoothed acceleration/boost zoom-out offset (temporary)
+
+    // Camera shake: events add amplitude (clamped), it decays smoothly to
+    // zero, and a jitter offset is applied to camera.target each frame —
+    // never touches the follow logic or the base zoom.
+    float m_shakeAmp;   // current amplitude in world px (0 = inactive)
+    float m_shakeTime;  // jitter waveform clock
+    bool  m_playerWasDead; // rising-edge detector for the death shake
+
+    void AddCameraShake(float intensity);
     SpaceBackground m_background; // Hybrid infinite backdrop (textures + decor)
 
     // Starfield decoration scattered across the world
@@ -88,6 +96,36 @@ private:
     std::vector<Bomb> m_bombs; // Bomber-launched bombs (independent of Bomber)
     std::vector<HealingStone> m_healingStones; // Active healing pickups
     float m_stoneSpawnTimer;                   // Countdown to next spawn attempt
+
+    // Healing-stone collection FX: lightweight homing particles + burst
+    // rings spawned once per pickup, plus a brief yellow glow on the player.
+    struct CollectParticle
+    {
+        Vector2 position;
+        Vector2 velocity;
+        float   life;
+        float   maxLife;
+        Color   color;
+    };
+    struct CollectBurst
+    {
+        Vector2 position;
+        float   timer;
+    };
+    std::vector<CollectParticle> m_collectParticles;
+    std::vector<CollectBurst>    m_collectBursts;
+    float m_healGlowTimer;
+
+    // Shield impact FX: one entry per projectile stopped by a shield —
+    // bright flash + expanding ripple at the contact point, tinted by
+    // the shield layer that blocked it.
+    struct ShieldImpact
+    {
+        Vector2 position;
+        Color   color;
+        float   timer;
+    };
+    std::vector<ShieldImpact> m_shieldImpacts;
     Enemy m_testEnemy; // Milestone 1: single test enemy (rear chaser)
     EnemyInterceptor m_testEnemy2; // Front interceptor test enemy
     EnemyBomber m_bomber; // Type 3: slow world-wide wanderer (Phase 1)
@@ -127,6 +165,13 @@ private:
     void UpdateHealingStones(float dt);
     void TrySpawnHealingStone();
     bool TryFindStoneSpawnPos(Vector2& outPos) const;
+    void UpdateCollectEffects(float dt);
+    void SpawnStoneCollectEffect(Vector2 pos);
+    void UpdateShieldImpacts(float dt);
+    void DrawReticle() const; // minimalist cyan crosshair at the mouse
+    void DrawHealGlow() const;      // GameFX.cpp — golden bloom behind ship
+    void DrawCollectEffects() const; // GameFX.cpp — bursts + homing motes
+    void DrawShieldImpacts() const;  // GameFX.cpp — flash + ripple per block
 
     // Enemy spawn repositioning + exclusive contact engagement
     void RepositionEnemiesInView();

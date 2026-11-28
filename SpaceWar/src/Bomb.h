@@ -34,6 +34,8 @@
 
 #include "raylib.h"
 
+class Player; // forward declaration — blast applied via behavior method
+
 // ----------------------------------------------------------------------------
 // Bomb Tuning (Phases 4-6 — launch, warning, explosion + blast damage)
 // ----------------------------------------------------------------------------
@@ -43,6 +45,7 @@ constexpr float BOMB_LIFETIME = 8.0f;     // seconds — safety expiry
 constexpr float BOMB_WARNING_DURATION = 1.5f; // seconds the warning circle shows
 constexpr float BOMB_EXPLOSION_RADIUS = 90.0f;// warning circle radius = blast area
 constexpr float BOMB_EXPLOSION_DURATION = 0.5f;// seconds of explosion animation
+constexpr float BOMB_EXPLOSION_DAMAGE = 20.0f; // blast damage applied on detonation
 
 class Bomb
 {
@@ -73,4 +76,9 @@ public:
 
     // True if worldPos lies inside (or on) the explosion radius.
     bool IsInsideBlast(Vector2 worldPos) const;
+
+    // Applies blast damage through the player's damage path. The bomb's
+    // locked travel direction feeds the directional-shield check, so
+    // rear-hemisphere blasts still hurt while frontal ones are absorbed.
+    void ApplyBlastToPlayer(Player& player) const;
 };

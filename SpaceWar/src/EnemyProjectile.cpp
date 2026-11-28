@@ -10,6 +10,7 @@ EnemyProjectile::EnemyProjectile(Vector2 spawnPos, Vector2 projVelocity, Color c
                                  float damage, float trailLifeScale)
     : position(spawnPos)
     , velocity(projVelocity)
+    , speed(std::hypot(projVelocity.x, projVelocity.y))
     , spawnPosition(spawnPos)
     , lifetimeRemaining(ENEMY_PROJ_LIFETIME)
     , distanceTraveled(0.0f)
@@ -32,7 +33,6 @@ void EnemyProjectile::Update(float dt, float worldWidth, float worldHeight)
 
     lifetimeRemaining -= dt;
 
-    const float speed = std::hypot(velocity.x, velocity.y);
     const float step = speed * dt;
     distanceTraveled += step;
     distanceSinceTrail += step;
@@ -99,9 +99,37 @@ void EnemyProjectile::Destroy()
     lifetimeRemaining = 0.0f; // removed by Game's expiry sweep
 }
 
-void EnemyProjectile::ApplyToPlayer(Player& player) const
+void EnemyProjectile::ApplyToPlayer(Player& player, PlayerShieldKind* blockedBy) const
 {
-    player.TakeDamage(m_damage);
+    // All active shields are consulted via the player's single shield
+    // query: the stone bubble blocks every direction, the E-shield and
+    // boost shield block their covered arcs. The projectile is still
+    // destroyed by Game's hit sweep either way.
+    const PlayerShieldKind kind = player.IdentifyBlockingShield(velocity);
+    if (kind == PlayerShieldKind::None)
+    {
+        player.TakeDamage(m_damage);
+        return;
+    }
+    if (blockedBy != nullptr)
+    {
+        *blockedBy = kind;
+    }
+}
+
+Vector2 EnemyProjectile::ContactPointOnShip(Vector2 shipCenter, float shipRadius) const
+{
+    // Point on the ship's collision circle facing the projectile — the
+    // spot where the shot visually meets the hull/shield surface.
+    const float dx = position.x - shipCenter.x;
+    const float dy = position.y - shipCenter.y;
+    const float len = std::hypot(dx, dy);
+    if (len < 0.001f)
+    {
+        return shipCenter;
+    }
+    return { shipCenter.x + (dx / len) * shipRadius,
+             shipCenter.y + (dy / len) * shipRadius };
 }
 
 bool EnemyProjectile::Touches(Vector2 otherPos, float otherRadius) const

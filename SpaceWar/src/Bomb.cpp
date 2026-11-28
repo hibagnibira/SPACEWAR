@@ -5,6 +5,7 @@
 // the target. It never homes, never damages, and outlives its launcher.
 
 #include "Bomb.h"
+#include "Player.h"
 #include <algorithm>
 #include <cmath>
 
@@ -151,4 +152,16 @@ bool Bomb::IsInsideBlast(Vector2 worldPos) const
     const float dx = worldPos.x - m_target.x;
     const float dy = worldPos.y - m_target.y;
     return std::hypot(dx, dy) <= BOMB_EXPLOSION_RADIUS;
+}
+
+void Bomb::ApplyBlastToPlayer(Player& player) const
+{
+    // All active shields are consulted: the stone bubble blocks every
+    // direction, the E-shield and boost shield block their covered arcs.
+    // The bomb's locked travel direction feeds the directional checks,
+    // so rear-hemisphere blasts still hurt while covered ones are absorbed.
+    if (!player.ShieldBlocksThreat(m_direction))
+    {
+        player.TakeDamage(BOMB_EXPLOSION_DAMAGE);
+    }
 }

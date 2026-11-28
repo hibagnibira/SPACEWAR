@@ -7,12 +7,20 @@
 #include "Bullet.h"
 #include <cmath>
 
-Bullet::Bullet(Vector2 spawnPos, Vector2 bulletVelocity)
+Bullet::Bullet(Vector2 spawnPos, Vector2 bulletVelocity,
+               const Texture2D* projectileSprite, int projectileFrameCount,
+               float bulletDamage)
     : position(spawnPos)
     , velocity(bulletVelocity)
+    , speed(std::hypot(bulletVelocity.x, bulletVelocity.y))
     , spawnPosition(spawnPos)
     , lifetimeRemaining(BULLET_LIFETIME)
     , distanceTraveled(0.0f)
+    , damage(bulletDamage)
+    , sprite(projectileSprite)
+    , frame(0)
+    , frameCount(projectileFrameCount > 0 ? projectileFrameCount : 1)
+    , frameTimer(0.0f)
 {
 }
 
@@ -22,12 +30,33 @@ void Bullet::Update(float deltaTime)
     position.y += velocity.y * deltaTime;
 
     lifetimeRemaining -= deltaTime;
-    distanceTraveled += std::hypot(velocity.x, velocity.y) * deltaTime;
+    distanceTraveled += speed * deltaTime;
+
+    // Loop the projectile sprite at BULLET_ANIM_FPS (dt-based, FPS-independent)
+    frameTimer += deltaTime;
+    const float frameTime = 1.0f / BULLET_ANIM_FPS;
+    while (frameTimer >= frameTime)
+    {
+        frameTimer -= frameTime;
+        frame = (frame + 1) % frameCount;
+    }
 }
 
 void Bullet::Draw() const
 {
-    DrawCircleV(position, BULLET_RADIUS, Color{ 255, 220, 80, 255 }); // placeholder: yellow orb
+    if (sprite == nullptr)
+    {
+        DrawCircleV(position, BULLET_RADIUS, Color{ 255, 220, 80, 255 });
+        return;
+    }
+
+    // Sprite is nose-up like the hull: rotate by velocity angle + 90 deg so
+    // the art's forward axis aligns with the projectile's travel direction.
+    const float rotDeg = std::atan2(velocity.y, velocity.x) * RAD2DEG + 90.0f;
+    const Rectangle src = { frame * BULLET_CELL, 0.0f, BULLET_CELL, BULLET_CELL };
+    const Rectangle dest = { position.x, position.y, BULLET_CELL, BULLET_CELL };
+    DrawTexturePro(*sprite, src, dest,
+                   { BULLET_CELL * 0.5f, BULLET_CELL * 0.5f }, rotDeg, WHITE);
 }
 
 bool Bullet::IsExpired() const
