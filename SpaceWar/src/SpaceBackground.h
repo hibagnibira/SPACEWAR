@@ -106,4 +106,9 @@ public:
     // Renders atmosphere -> star layer -> meteors -> nebulae -> planets.
     // MUST be called between BeginMode2D/EndMode2D.
     void Draw(const Camera2D& camera) const;
+
+    // Galaxy travel warp (screen space — call OUTSIDE BeginMode2D).
+    // Draws the distant-galaxy sprite growing from a small swirl to
+    // screen-filling and back. cover is 0->1->0 across the sequence.
+    void DrawGalaxyTravel(float cover) const;
 };

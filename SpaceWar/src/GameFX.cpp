@@ -28,6 +28,13 @@ constexpr float SHIELD_IMPACT_FLASH_TIME  = 0.12f; // bright flash portion
 constexpr float SHIELD_IMPACT_MAX_RADIUS  = 36.0f; // ripple end radius, px
 
 // ----------------------------------------------------------------------------
+// Cosmic energy gathering (black-hole teleport only)
+// ----------------------------------------------------------------------------
+constexpr int   COSMIC_MOTE_MAX         = 420;    // hard cap, no accumulation
+constexpr float COSMIC_SPAWN_MIN_RADIUS = 90.0f;  // ring inner edge, world px
+constexpr float COSMIC_SPAWN_MAX_RADIUS = 210.0f; // ring outer edge, world px
+
+// ----------------------------------------------------------------------------
 // Asteroid destruction FX (visual only — rocks are removed by Game)
 // ----------------------------------------------------------------------------
 constexpr float DEBRIS_LIFE_MIN   = 0.45f;  // seconds
@@ -631,4 +638,132 @@ void Game::DrawMeteorFlames() const
                     Color{ 255, 235, 180,
                            static_cast<unsigned char>(200.0f * fade) });
     }
+}
+
+// ----------------------------------------------------------------------------
+// Cosmic energy gathering (black-hole teleport only)
+// ----------------------------------------------------------------------------
+// While m_cosmicGatherTimer runs, motes are emitted in a ring around the
+// ship and steered inward; each mote lives ~0.6-1.0s so the stream tapers
+// off as the timer ends. Drawn over the ship so the energy reads as being
+// collected INTO the hull while MaterializeAlpha fades it in.
+// ----------------------------------------------------------------------------
+void Game::UpdateCosmicGather(float dt)
+{
+    const Vector2& ship = m_player.m_position;
+
+    // Steer existing motes toward the ship, integrate, erase the dead.
+    for (auto it = m_cosmicMotes.begin(); it != m_cosmicMotes.end(); )
+    {
+        CosmicMote& mote = *it;
+        mote.life -= dt;
+        if (mote.life <= 0.0f)
+        {
+            it = m_cosmicMotes.erase(it);
+            continue;
+        }
+
+        const float dx = ship.x - mote.position.x;
+        const float dy = ship.y - mote.position.y;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 1.0f)
+        {
+            // Inward pull accelerates the mote; tangential drift survives
+            // from the spawn velocity so paths spiral rather than line up.
+            const float pull = 560.0f;
+            mote.velocity.x += (dx / dist) * pull * dt;
+            mote.velocity.y += (dy / dist) * pull * dt;
+        }
+
+        // Soft speed cap keeps the gather smooth, not snappy.
+        const float sp = std::sqrt(mote.velocity.x * mote.velocity.x +
+                                   mote.velocity.y * mote.velocity.y);
+        const float maxSp = 480.0f;
+        if (sp > maxSp)
+        {
+            mote.velocity.x *= maxSp / sp;
+            mote.velocity.y *= maxSp / sp;
+        }
+
+        mote.position.x += mote.velocity.x * dt;
+        mote.position.y += mote.velocity.y * dt;
+        ++it;
+    }
+
+    // Emit a few motes per frame while the gather window is open.
+    if (m_cosmicGatherTimer > 0.0f)
+    {
+        m_cosmicGatherTimer -= dt;
+        for (int n = 0; n < 6 &&
+             static_cast<int>(m_cosmicMotes.size()) < COSMIC_MOTE_MAX; ++n)
+        {
+            const float ang = GetRandomValue(0, 360) * (PI / 180.0f);
+            const float ca  = std::cos(ang);
+            const float sa  = std::sin(ang);
+            const float rad = COSMIC_SPAWN_MIN_RADIUS +
+                static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f *
+                (COSMIC_SPAWN_MAX_RADIUS - COSMIC_SPAWN_MIN_RADIUS);
+
+            CosmicMote mote;
+            mote.position = { ship.x + ca * rad, ship.y + sa * rad };
+
+            // Initial velocity: mostly tangential swirl + slight inward
+            // drift — motes circle in rather than sliding straight.
+            const float spd = 110.0f +
+                static_cast<float>(GetRandomValue(0, 1200)) / 10.0f; // 110-230
+            const float swirl = (GetRandomValue(0, 1) == 0) ? 1.0f : -1.0f;
+            mote.velocity = {
+                -ca * spd * 0.45f - sa * spd * 0.85f * swirl,
+                -sa * spd * 0.45f + ca * spd * 0.85f * swirl };
+
+            mote.maxLife = 0.55f +
+                static_cast<float>(GetRandomValue(0, 450)) / 1000.0f; // 0.55-1.0
+            mote.life = mote.maxLife;
+            mote.size = 1.4f +
+                static_cast<float>(GetRandomValue(0, 30)) / 10.0f;    // 1.4-4.4
+
+            // Palette: white / cyan / pale blue — cosmic, not fiery.
+            const int pick = GetRandomValue(0, 5);
+            mote.color = (pick < 2) ? Color{ 255, 255, 255, 255 }    // white (2/6)
+                       : (pick < 4) ? Color{ 110, 225, 255, 255 }    // cyan (2/6)
+                                   : Color{ 165, 205, 255, 255 };   // pale blue (2/6)
+
+            m_cosmicMotes.push_back(mote);
+        }
+    }
+}
+
+void Game::DrawCosmicGather() const
+{
+    for (const CosmicMote& mote : m_cosmicMotes)
+    {
+        const float frac = mote.life / mote.maxLife; // 1 -> 0
+        const unsigned char a = static_cast<unsigned char>(
+            235.0f * frac * frac); // quadratic fade — soft pop-out
+        // Faint wide halo + bright core = cheap bloom, no shaders.
+        DrawCircleV(mote.position, mote.size * 2.8f,
+                    Fade(mote.color, a / 255.0f * 0.22f));
+        DrawCircleV(mote.position, mote.size,
+                    Fade(mote.color, a / 255.0f));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawBlackHoleFlash
+// Full-screen pale-cyan flash for exactly BLACK_HOLE_FLASH_DURATION (1.0s),
+// armed the instant the ship touches the black hole. Bright at contact,
+// fades smoothly to transparent; drawn last so it covers world + HUD.
+// ----------------------------------------------------------------------------
+void Game::DrawBlackHoleFlash() const
+{
+    if (m_blackHoleFlashTimer <= 0.0f)
+    {
+        return;
+    }
+    const float t = m_blackHoleFlashTimer / BLACK_HOLE_FLASH_DURATION; // 1 -> 0
+    // Ease-out: most of the brightness leaves early, tail is gentle.
+    const float eased = t * t;
+    const unsigned char a = static_cast<unsigned char>(225.0f * eased);
+    DrawRectangle(0, 0, m_screenWidth, m_screenHeight,
+                  Color{ 190, 230, 255, a });
 }

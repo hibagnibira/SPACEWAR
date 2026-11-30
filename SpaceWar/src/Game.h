@@ -62,6 +62,9 @@ enum class GameState
 class Game
 {
 
+    // Black-hole contact screen flash length (seconds = 1000ms).
+    static constexpr float BLACK_HOLE_FLASH_DURATION = 1.0f;
+
 private:
     int   m_screenWidth;
     int   m_screenHeight;
@@ -156,6 +159,34 @@ private:
     };
     std::vector<MeteorFlame> m_meteorFlames;
 
+    // Cosmic energy gathering FX: white/cyan/pale-blue motes that spiral
+    // inward around the ship after a black-hole teleport, complementing
+    // the respawn materialization. Armed ONLY by CheckBlackHoleContact —
+    // a normal R-respawn does not produce it.
+    struct CosmicMote
+    {
+        Vector2 position;
+        Vector2 velocity;
+        float   life;
+        float   maxLife;
+        float   size;
+        Color   color;
+    };
+    std::vector<CosmicMote> m_cosmicMotes;
+    float m_cosmicGatherTimer; // >0 while the gathering effect is active
+
+    // Galaxy transportation (T key): timed warp sequence owned by Game.
+    // m_transportTimer > 0 while active; the player is relocated once at
+    // peak galaxy coverage. No Player state is reset — only m_position
+    // and the camera target change.
+    float m_transportTimer;
+    bool  m_transportRelocated; // destination applied at peak coverage
+
+    // Black-hole relocation: short cooldown so one physical contact can't
+    // retrigger the jump (or spam validation) on consecutive frames.
+    float m_blackHoleCooldown;
+    float m_blackHoleFlashTimer; // 1s screen flash armed on hole contact
+
     // Healing-stone collection FX: lightweight homing particles + burst
     // rings spawned once per pickup, plus a brief yellow glow on the player.
     struct CollectParticle
@@ -227,6 +258,15 @@ private:
     void UpdateAsteroidRain(float dt);  // critical-health meteor spawning + flame emission
     void SpawnMeteor();                 // one falling rock above the camera view
     void DrawMeteorFlames() const;      // GameFX.cpp — flame trails behind meteors
+    void UpdateCosmicGather(float dt);  // GameFX.cpp — mote steering/emission/aging
+    void DrawCosmicGather() const;      // GameFX.cpp — glow motes over the ship
+    void DrawBlackHoleFlash() const;    // GameFX.cpp — 1s screen flash on contact
+
+    // Galaxy transportation (T key)
+    void UpdateTransport(float dt);                    // warp timer + relocation
+    void CheckBlackHoleContact(float dt);              // galaxy-center hole -> relocate
+    bool TryFindTransportDestination(Vector2& outPos) const; // validated random spot
+    void DrawTransportWarp() const;                    // screen-space galaxy transition
     void DrawAsteroidDebris() const;
     void DrawAsteroidBlasts() const;
     void DrawAsteroidExplosions() const;

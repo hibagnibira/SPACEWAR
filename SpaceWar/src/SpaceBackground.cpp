@@ -235,10 +235,10 @@ SpaceBackground::SpaceBackground(int screenWidth, int screenHeight,
     // blur, alpha, and world-locked parallax. Positions rolled once here
     // at init. Galaxy 1 sits 800-1600wu from spawn (quick detour); galaxy 2
     // is fully random, >=3000wu from spawn and >=9000wu from galaxy 1.
-    // Galaxy 1: TESTING — pinned to the exact world center (12000,9000 in
-    // the actual 24000x18000 world) so it can be inspected while moving
-    // around. Not randomized; restore the random roll after testing.
-    const Vector2 galaxyPos1 = worldCenter;
+    // Galaxy 1: TESTING — pinned to the world center shifted 500wu up
+    // (12000,9000 -> 12000,8500) so the black-hole relocation can be
+    // tested away from spawn. Restore worldCenter after testing.
+    const Vector2 galaxyPos1 = { worldCenter.x, worldCenter.y - 500.0f };
 
     // Galaxy 2: fully random position — >=3000wu from spawn and >=9000wu
     // from galaxy 1 so the two never cluster.
@@ -681,4 +681,42 @@ void SpaceBackground::Draw(const Camera2D& camera) const
         DrawCircleV(head, 4.5f * s, Color{ 210, 230, 255, aHead });
         DrawCircleV(head, 1.8f * s, Color{ 255, 255, 255, aCore });
     }
+}
+
+// ----------------------------------------------------------------------------
+// DrawGalaxyTravel
+// Screen-space warp backdrop for the T-key transportation sequence: the
+// existing distant-galaxy sprite swells from a small off-center swirl to
+// fill the whole screen at peak coverage, then recedes to reveal the
+// destination. cover is expected as 0 -> 1 -> 0 across the sequence.
+// ----------------------------------------------------------------------------
+void SpaceBackground::DrawGalaxyTravel(float cover) const
+{
+    if (cover <= 0.0f || m_galaxy.id == 0)
+    {
+        return;
+    }
+
+    const float cx = static_cast<float>(m_screenWidth) * 0.5f;
+    const float cy = static_cast<float>(m_screenHeight) * 0.5f;
+
+    // Grow factor: small bright swirl -> screen-filling disc -> recede.
+    const float grow = 0.30f + cover * 3.2f;
+
+    // Preserve the sprite's aspect ratio (galaxy is not necessarily square).
+    const float texW = static_cast<float>(m_galaxy.width);
+    const float texH = static_cast<float>(m_galaxy.height);
+    const float longest = (texW > texH) ? texW : texH;
+    const float scale = (static_cast<float>(m_screenHeight) * grow) / longest;
+    const float dw = texW * scale;
+    const float dh = texH * scale;
+
+    const Rectangle src = { 0.0f, 0.0f, texW, texH };
+    const Rectangle dest = { cx - dw * 0.5f, cy - dh * 0.5f, dw, dh };
+
+    // Slow rotation sells the "travel" motion; alpha peaks at full cover.
+    const unsigned char alpha = static_cast<unsigned char>(235.0f * cover);
+    DrawTexturePro(m_galaxy, src, dest,
+                   { dw * 0.5f, dh * 0.5f },
+                   cover * 140.0f, Color{ 255, 255, 255, alpha });
 }

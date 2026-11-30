@@ -82,6 +82,32 @@ constexpr int   RAIN_MAX_SPAWN_ATTEMPTS = 12;
 constexpr int   FLAME_MAX_PARTICLES     = 800;  // hard cap on trail motes
 
 // ----------------------------------------------------------------------------
+// Galaxy transportation (T key)
+// ----------------------------------------------------------------------------
+// Timed warp: galaxy swells to cover the screen, the player is relocated at
+// peak coverage, then the view recedes to reveal the destination. Total
+// sequence ~1.6s; relocation happens once, invisibly, at the midpoint.
+constexpr float TRANSPORT_DURATION    = 1.6f;  // full sequence, seconds
+constexpr float TRANSPORT_RELOCATE_AT = 0.80f; // elapsed time of peak cover
+constexpr int   TRANSPORT_MAX_ATTEMPTS = 40;   // destination validation tries
+constexpr float TRANSPORT_MIN_DIST     = 1200.0f; // min move distance, px
+constexpr float TRANSPORT_WORLD_INSET  = 260.0f;  // px inside world bounds
+constexpr float TRANSPORT_CLEARANCE    = 140.0f;  // px hazard keep-out radius
+
+// Black-hole relocation: the hole is the small dark core at the center of
+// the primary galaxy sprite, which SpaceBackground anchors at the world
+// center shifted 500wu up. Trigger radius = the visible black circle
+// (~48px core in the 1254px sprite -> ~23wu at the 600wu draw scale),
+// plus the ship radius. The surrounding galaxy glow does NOT trigger.
+constexpr float BLACK_HOLE_RADIUS   = 25.0f;  // world units
+constexpr float BLACK_HOLE_COOLDOWN = 1.0f;   // s between contact triggers
+
+// Cosmic gathering FX (black-hole teleport only): duration slightly
+// outlasts RESPAWN_FX_DURATION (1.10s) so the last motes are absorbed as
+// the ship finishes forming. Spawn/tuning constants live in GameFX.cpp.
+constexpr float COSMIC_GATHER_DURATION = 1.30f;
+
+// ----------------------------------------------------------------------------
 // Camera shake (world-px amplitude added per event, clamped, decays out)
 // ----------------------------------------------------------------------------
 constexpr float SHAKE_BIG_GUN = 1.2f;  // BigSpaceGun firing — very subtle
@@ -169,6 +195,11 @@ Game::Game(int screenWidth, int screenHeight)
     , m_stoneSpawnTimer(0.0f)
     , m_asteroidSpawnTimer(0.8f)
     , m_rainSpawnTimer(1.2f)
+    , m_transportTimer(0.0f)
+    , m_transportRelocated(false)
+    , m_blackHoleCooldown(0.0f)
+    , m_blackHoleFlashTimer(0.0f)
+    , m_cosmicGatherTimer(0.0f)
     , m_healGlowTimer(0.0f)
     , m_testEnemy({ 1300.0f, 620.0f })  // just above initial view, inside world
     , m_testEnemy2({ 1050.0f, 1150.0f }) // inside world, away from player spawn
@@ -258,8 +289,26 @@ void Game::Update(float dt)
     // Ambient background animation time + shooting stars
     m_background.Update(dt, m_camera);
 
-    // 1. Update player (player reads camera to calculate world-space mouse target)
-    m_player.Update(dt, m_camera);
+    // Galaxy transportation: warp timer + one-time mid-transition relocation
+    UpdateTransport(dt);
+
+    // Black hole at the galaxy's center: physical contact relocates the
+    // player instantly (no key, no animation).
+    CheckBlackHoleContact(dt);
+
+    // Black-hole screen flash decay (1s, armed on contact)
+    if (m_blackHoleFlashTimer > 0.0f)
+    {
+        m_blackHoleFlashTimer -= dt;
+    }
+
+    // 1. Update player (player reads camera to calculate world-space mouse
+    // target). Skipped during the warp — controls are suspended, and every
+    // gameplay variable keeps its last value (nothing is reset).
+    if (m_transportTimer <= 0.0f)
+    {
+        m_player.Update(dt, m_camera);
+    }
 
     // 1a. Death edge: one strong shake as the ship's explosion begins.
     // Rising-edge detected so it fires exactly once per death.
@@ -296,6 +345,9 @@ void Game::Update(float dt)
 
     // 3b4. Asteroid debris FX aging (rock chips + sparks)
     UpdateAsteroidFX(dt);
+
+    // 3b5. Cosmic gathering motes (black-hole teleport only)
+    UpdateCosmicGather(dt);
 
     // 3c. Activation delay: at game start and after player respawn, enemies
     // hold position inside the view for ENEMY_ACTIVATION_DELAY seconds
@@ -448,6 +500,15 @@ void Game::Update(float dt)
     if (IsKeyPressed(DEBUG_DAMAGE_KEY))
     {
         m_player.TakeDamage(DEBUG_DAMAGE_AMOUNT);
+    }
+
+    // Galaxy transportation: T starts the warp once — blocked while a
+    // sequence is running or while the player is dead.
+    if (IsKeyPressed(KEY_T) && !m_player.m_isDead && m_transportTimer <= 0.0f)
+    {
+        m_transportTimer = TRANSPORT_DURATION;
+        m_transportRelocated = false;
+        AddCameraShake(2.0f); // subtle kick as the jump engages
     }
 
     // Temporary respawn: R only works while the player is dead (single press)
@@ -741,10 +802,14 @@ void Game::UpdateHealingStones(float dt)
         // Collection: stone radius + ship collision radius overlap
         if (it->Overlaps(m_player.m_position, SHIP_COLLISION_RADIUS))
         {
-            // Stone grants its heal gradually over the 10s shield
-            // (ActivateStoneShield distributes HEALING_AMOUNT over time)
-            // plus the complete-protection bubble — no instant heal.
-            m_player.ActivateStoneShield(HEALING_AMOUNT);
+            // Restore exactly 1% instantly (Heal clamps at max),
+            // then arm the stone shield bubble with an empty heal pool —
+            // the shield's 10s asteroid protection and visuals are unchanged,
+            // but no trickle heal is added on top of the instant restore.
+            // (The gradual pool delivery made stones useless at critical
+            // health: +0.1%/s could never outpace the meteor rain.)
+            m_player.Heal(HEALING_AMOUNT);
+            m_player.ActivateStoneShield(0.0f);
             m_player.PlayHealingStoneSounds();
             SpawnStoneCollectEffect(it->position);
             it = m_healingStones.erase(it);
@@ -828,8 +893,11 @@ void Game::Draw()
     // Healing glow behind the ship (GameFX.cpp)
     DrawHealGlow();
 
-    // Spaceship
+    // Spaceship (includes respawn materialization FX via Player::Draw)
     m_player.Draw();
+
+    // Cosmic energy motes gathering into the ship (black-hole teleport)
+    DrawCosmicGather();
 
     // Player projectiles
     for (const Bullet& bullet : m_bullets)
@@ -953,6 +1021,14 @@ void Game::Draw()
                  fontSize, RED);
     }
 
+    // Galaxy warp overlay: covers world + HUD at peak, drawn last so the
+    // transition reads as a full-screen event. Hidden again at t=1.
+    DrawTransportWarp();
+
+    // Black-hole contact flash: full-screen, drawn last so it covers
+    // world + HUD for exactly its 1s lifetime.
+    DrawBlackHoleFlash();
+
     EndDrawing();
 }
 
@@ -1051,9 +1127,9 @@ void Game::RepositionEnemiesInView()
 
 void Game::UpdateEnemyContacts()
 {
-    if (m_player.m_isDead)
+    if (m_player.m_isDead || m_transportTimer > 0.0f)
     {
-        m_contactOwner = 0; // release lock while dead
+        m_contactOwner = 0; // release lock while dead or warping
         return;
     }
 
@@ -1244,9 +1320,9 @@ void Game::UpdateEnemyProjectiles(float dt)
         proj.Update(dt, m_worldWidth, m_worldHeight);
     }
 
-    // Player collision — skipped while dead; damage flows through the
-    // existing TakeDamage path so invulnerability still applies.
-    if (!m_player.m_isDead)
+    // Player collision — skipped while dead or mid-warp; damage flows
+    // through the existing TakeDamage path so invulnerability still applies.
+    if (!m_player.m_isDead && m_transportTimer <= 0.0f)
     {
         for (EnemyProjectile& proj : m_enemyProjectiles)
         {
@@ -1420,7 +1496,8 @@ void Game::UpdateBombs(float dt)
         // MOMENT, apply damage through the existing TakeDamage path
         // (invulnerability/death rules stay inside Player). No damage
         // during flight, warning, or the explosion animation itself.
-        if (bomb.ConsumeDetonation() && bomb.IsInsideBlast(m_player.m_position))
+        if (bomb.ConsumeDetonation() && m_transportTimer <= 0.0f &&
+            bomb.IsInsideBlast(m_player.m_position))
         {
             // Major impact: bomb blast reaching the player kicks the camera
             // (shielded or not — the explosion itself is the event).
@@ -1648,9 +1725,9 @@ void Game::CollideAsteroidPairs()
 
 void Game::ResolvePlayerAsteroidContact()
 {
-    if (m_player.m_isDead)
+    if (m_player.m_isDead || m_transportTimer > 0.0f)
     {
-        return; // dead ship is frozen; no collision or damage
+        return; // dead ship is frozen; warp suspends collisions entirely
     }
 
     // Any active shield — boost, E directional, or healing stone — protects
@@ -1847,4 +1924,240 @@ void Game::UpdateAsteroidRain(float dt)
             }
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// Galaxy transportation (T key)
+// ----------------------------------------------------------------------------
+
+void Game::UpdateTransport(float dt)
+{
+    if (m_transportTimer <= 0.0f)
+    {
+        return;
+    }
+    m_transportTimer -= dt;
+
+    // Relocate exactly once, at peak galaxy coverage — the screen is fully
+    // covered by the travel visual, so the position swap is invisible.
+    // The camera target snaps with the ship; UpdateCamera resumes normal
+    // follow immediately afterwards (targets already coincide).
+    if (!m_transportRelocated &&
+        m_transportTimer <= TRANSPORT_DURATION - TRANSPORT_RELOCATE_AT)
+    {
+        m_transportRelocated = true;
+        Vector2 destination;
+        if (TryFindTransportDestination(destination))
+        {
+            m_player.m_position = destination; // position only — all
+            m_camera.target     = destination; // gameplay state preserved
+        }
+        // No valid spot: the warp still completes visually and the player
+        // simply stays put — a safe cancel, never a bad placement.
+    }
+
+    if (m_transportTimer < 0.0f)
+    {
+        m_transportTimer = 0.0f;
+    }
+}
+
+bool Game::TryFindTransportDestination(Vector2& outPos) const
+{
+    const float minDistSq = TRANSPORT_MIN_DIST * TRANSPORT_MIN_DIST;
+
+    for (int attempt = 0; attempt < TRANSPORT_MAX_ATTEMPTS; ++attempt)
+    {
+        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const Vector2 pos = {
+            TRANSPORT_WORLD_INSET + rx * (m_worldWidth - TRANSPORT_WORLD_INSET * 2.0f),
+            TRANSPORT_WORLD_INSET + ry * (m_worldHeight - TRANSPORT_WORLD_INSET * 2.0f)
+        };
+
+        // Must be meaningfully far from the current position.
+        const float pdx = pos.x - m_player.m_position.x;
+        const float pdy = pos.y - m_player.m_position.y;
+        if (pdx * pdx + pdy * pdy < minDistSq)
+        {
+            continue;
+        }
+
+        // Keep-out: every live asteroid (field rocks AND meteors).
+        bool blocked = false;
+        for (const Asteroid& a : m_asteroids)
+        {
+            if (a.IsDestroyed())
+            {
+                continue;
+            }
+            const float reach = a.collisionRadius + SHIP_COLLISION_RADIUS +
+                                TRANSPORT_CLEARANCE;
+            const float dx = pos.x - a.position.x;
+            const float dy = pos.y - a.position.y;
+            if (dx * dx + dy * dy < reach * reach)
+            {
+                blocked = true;
+                break;
+            }
+        }
+        if (blocked)
+        {
+            continue;
+        }
+
+        // Keep-out: live enemies (disabled or destroyed ones are inert).
+        const Vector2 enemyPos[] = { m_testEnemy.position,
+                                     m_testEnemy2.position,
+                                     m_bomber.position };
+        const bool enemyLive[] = {
+            m_enemy1Enabled && !m_testEnemy.IsDestroyed(),
+            m_enemy2Enabled && !m_testEnemy2.IsDestroyed(),
+            !m_bomber.IsDestroyed()
+        };
+        for (int i = 0; i < 3 && !blocked; ++i)
+        {
+            if (!enemyLive[i])
+            {
+                continue;
+            }
+            const float dx = pos.x - enemyPos[i].x;
+            const float dy = pos.y - enemyPos[i].y;
+            if (dx * dx + dy * dy < TRANSPORT_CLEARANCE * TRANSPORT_CLEARANCE)
+            {
+                blocked = true;
+            }
+        }
+        if (blocked)
+        {
+            continue;
+        }
+
+        outPos = pos;
+        return true;
+    }
+    return false; // caller cancels the relocation safely
+}
+
+void Game::DrawTransportWarp() const
+{
+    if (m_transportTimer <= 0.0f)
+    {
+        return;
+    }
+
+    // cover: 0 -> 1 -> 0 across the sequence (peak at mid-point).
+    const float t = 1.0f - (m_transportTimer / TRANSPORT_DURATION);
+    const float cover = (t < 0.5f) ? (t * 2.0f) : ((1.0f - t) * 2.0f);
+
+    // Layer 1: the project's animated galaxy sprite, swelling to fill the
+    // screen — the "entering space travel" moment.
+    m_background.DrawGalaxyTravel(cover);
+
+    // Layer 2: radial streaks + expanding rings in galaxy blues, selling
+    // the sense of motion. All screen-space primitives, alpha-scaled by
+    // cover so nothing draws once the warp ends.
+    const Vector2 center = { static_cast<float>(m_screenWidth) * 0.5f,
+                             static_cast<float>(m_screenHeight) * 0.5f };
+    const float diag = std::hypot(static_cast<float>(m_screenWidth),
+                                  static_cast<float>(m_screenHeight));
+    const float spin = t * 14.0f; // continuous rotation through the warp
+
+    const unsigned char streakA = static_cast<unsigned char>(170.0f * cover);
+    const Color streakColor = { 140, 170, 255, streakA };
+    for (int i = 0; i < 16; ++i)
+    {
+        const float ang = spin + static_cast<float>(i) *
+                          (6.2831853f / 16.0f);
+        const float inner = diag * 0.06f * cover;
+        const float outer = diag * (0.42f + 0.10f * cover);
+        DrawLineEx({ center.x + std::cos(ang) * inner,
+                     center.y + std::sin(ang) * inner },
+                   { center.x + std::cos(ang) * outer,
+                     center.y + std::sin(ang) * outer },
+                   2.0f, streakColor);
+    }
+
+    for (int i = 0; i < 5; ++i)
+    {
+        const float radius = diag * (0.10f + 0.11f * i) *
+                             (0.5f + 0.5f * cover);
+        const unsigned char ra = static_cast<unsigned char>(
+            200.0f * cover * (1.0f - i * 0.15f));
+        DrawCircleLinesV(center, radius,
+                         Color{ 170, 200, 255, ra });
+    }
+
+    // White-hot core flash right at peak coverage.
+    if (cover > 0.8f)
+    {
+        const float f = (cover - 0.8f) / 0.2f;
+        DrawCircleV(center, diag * 0.10f * f + 20.0f,
+                    Color{ 255, 255, 255,
+                           static_cast<unsigned char>(220.0f * f) });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Black-hole relocation
+// ----------------------------------------------------------------------------
+
+void Game::CheckBlackHoleContact(float dt)
+{
+    if (m_blackHoleCooldown > 0.0f)
+    {
+        m_blackHoleCooldown -= dt;
+        return;
+    }
+
+    // No relocation while dead or mid-warp — the hole only acts during
+    // normal gameplay.
+    if (m_player.m_isDead || m_transportTimer > 0.0f)
+    {
+        return;
+    }
+
+    // The black hole is the dark core at the center of the primary galaxy
+    // sprite; SpaceBackground anchors that galaxy at the world center
+    // shifted 500wu up for testing (see galaxyPos1).
+    const Vector2 hole = { m_worldWidth * 0.5f, m_worldHeight * 0.5f - 500.0f };
+    const float reach = BLACK_HOLE_RADIUS + SHIP_COLLISION_RADIUS;
+    const float dx = m_player.m_position.x - hole.x;
+    const float dy = m_player.m_position.y - hole.y;
+    if (dx * dx + dy * dy >= reach * reach)
+    {
+        return;
+    }
+
+    // Contact registered — arm the cooldown and the 1s screen flash BEFORE
+    // relocating so the same overlap can never fire twice, and the flash
+    // begins the instant the hole is touched (even if validation fails).
+    m_blackHoleCooldown = BLACK_HOLE_COOLDOWN;
+    m_blackHoleFlashTimer = BLACK_HOLE_FLASH_DURATION;
+
+    // Reuse the warp destination validator: random in-bounds point,
+    // >=1200px away, clear of asteroids and live enemies. On failure the
+    // player simply stays — a safe cancel.
+    Vector2 destination;
+    if (!TryFindTransportDestination(destination))
+    {
+        return;
+    }
+
+    // Relocate instantly, then play the exact respawn materialization
+    // sequence at the destination: ship fade-in, converging motes,
+    // opening cyan/violet burst (the respawn "screen flash"), closing
+    // pulse ring, respawn.wav sting, and engine-bed restart. Only
+    // position + camera move — every gameplay variable is preserved.
+    m_player.m_position = destination;
+    m_camera.target     = destination;
+    m_player.ArmRespawnFX();
+    m_player.PlayRespawnSound();
+    m_player.StopEngineSound();
+    m_player.StartEngineSound();
+
+    // Arm the cosmic gathering layer on top of the materialization:
+    // clear first so repeated teleports never stack leftover motes.
+    m_cosmicGatherTimer = COSMIC_GATHER_DURATION;
+    m_cosmicMotes.clear();
 }
