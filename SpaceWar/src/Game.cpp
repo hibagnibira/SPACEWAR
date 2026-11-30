@@ -34,6 +34,54 @@ constexpr float HEALING_STONE_MIN_PLAYER_DISTANCE = 100.0f; // world units
 constexpr int   HEALING_STONE_MAX_SPAWN_ATTEMPTS  = 20;
 
 // ----------------------------------------------------------------------------
+// Asteroid Field (initial balancing values)
+// ----------------------------------------------------------------------------
+// The field is WORLD-WIDE, not screen-edge spawning: Init() seeds the whole
+// arena, and a slow trickle respawns replacements at random world positions
+// far from the player (unexplored space) whenever the population drops.
+constexpr int   ASTEROID_FIELD_TARGET = 500;      // maintained population
+constexpr float ASTEROID_RESPAWN_INTERVAL = 0.35f;// s between refill attempts
+constexpr float ASTEROID_SPAWN_MAX_ATTEMPTS = 60; // placement tries per spawn
+constexpr float ASTEROID_MIN_SEPARATION_GAP = 40.0f; // px extra spacing beyond radii
+constexpr float ASTEROID_SPAWN_MIN_PLAYER_DIST = 1200.0f; // px — respawns stay far away
+constexpr float ASTEROID_WORLD_INSET = 60.0f;     // px inside world bounds
+constexpr float ASTEROID_CULL_MARGIN = 400.0f;    // px beyond world bounds -> remove
+constexpr int   ASTEROID_MAX_PAIR_BLASTS = 6;     // collision explosions per frame cap
+
+// Drift speeds (px/s) per size class — large rocks feel heavier/slower.
+constexpr float ASTEROID_SPEED_SMALL_MIN  =  90.0f;
+constexpr float ASTEROID_SPEED_SMALL_MAX  = 160.0f;
+constexpr float ASTEROID_SPEED_MEDIUM_MIN =  55.0f;
+constexpr float ASTEROID_SPEED_MEDIUM_MAX = 100.0f;
+constexpr float ASTEROID_SPEED_LARGE_MIN  =  28.0f;
+constexpr float ASTEROID_SPEED_LARGE_MAX  =  55.0f;
+constexpr float ASTEROID_SPEED_JITTER     = 0.20f; // ±20% per-asteroid variance
+
+// Contact damage matches the prototype damage table (asteroid = 10%).
+constexpr float ASTEROID_CONTACT_DAMAGE = 10.0f;
+// Extra gap kept between the ship and rock surfaces so the solid push-out
+// does not jitter on the boundary.
+constexpr float PLAYER_ASTEROID_SKIN = 0.5f;
+
+// ----------------------------------------------------------------------------
+// Critical-health meteor rain (health strictly below 10%)
+// ----------------------------------------------------------------------------
+// Falling rocks spawn above the camera's visible area and drop vertically
+// through it. They reuse the normal Asteroid class/pipeline (flagged
+// isMeteor), so collisions, destruction, and explosions all work unchanged.
+constexpr float RAIN_HEALTH_THRESHOLD   = 10.0f; // strictly below -> active
+constexpr float RAIN_SPAWN_INTERVAL_MIN = 0.45f; // s between spawn attempts
+constexpr float RAIN_SPAWN_INTERVAL_MAX = 0.90f;
+constexpr int   RAIN_MAX_METEORS        = 12;   // live meteor cap
+constexpr float RAIN_SPAWN_ABOVE_VIEW   = 70.0f;// px above the view top
+constexpr float RAIN_SPAWN_HEIGHT_JITTER= 140.0f;// extra random rise above view
+constexpr float RAIN_FALL_SPEED_MIN     = 240.0f;// px/s downward
+constexpr float RAIN_FALL_SPEED_MAX     = 430.0f;
+constexpr float RAIN_MIN_PLAYER_X       = 140.0f;// never rain on the ship
+constexpr int   RAIN_MAX_SPAWN_ATTEMPTS = 12;
+constexpr int   FLAME_MAX_PARTICLES     = 800;  // hard cap on trail motes
+
+// ----------------------------------------------------------------------------
 // Camera shake (world-px amplitude added per event, clamped, decays out)
 // ----------------------------------------------------------------------------
 constexpr float SHAKE_BIG_GUN = 1.2f;  // BigSpaceGun firing — very subtle
@@ -119,6 +167,8 @@ Game::Game(int screenWidth, int screenHeight)
     , m_playerWasDead(false)
     , m_background(m_screenWidth, m_screenHeight, m_worldWidth, m_worldHeight)
     , m_stoneSpawnTimer(0.0f)
+    , m_asteroidSpawnTimer(0.8f)
+    , m_rainSpawnTimer(1.2f)
     , m_healGlowTimer(0.0f)
     , m_testEnemy({ 1300.0f, 620.0f })  // just above initial view, inside world
     , m_testEnemy2({ 1050.0f, 1150.0f }) // inside world, away from player spawn
@@ -189,6 +239,14 @@ void Game::Init()
     // Enemies wait briefly before starting their AI pursuit
     m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
 
+    // Seed the world-wide asteroid field: the whole arena is populated at
+    // start (random positions, min separation, clear of the player) so the
+    // environment feels occupied from the first frame.
+    for (int i = 0; i < ASTEROID_FIELD_TARGET; ++i)
+    {
+        SpawnAsteroid();
+    }
+
     // The custom crosshair replaces the OS cursor for aiming clarity.
     DisableCursor();
 }
@@ -221,7 +279,10 @@ void Game::Update(float dt)
     // 3. Update projectiles
     UpdateBullets(dt);
 
-    // 3a. Player bullets vs enemies (hit -> damage + bullet removal)
+    // 3a. Asteroids: drift/rotate, spawn cadence, cull, player contact
+    UpdateAsteroids(dt);
+
+    // 3a2. Player bullets vs enemies + asteroids (hit -> damage + removal)
     CheckBulletEnemyHits();
 
     // 3b. Update healing stones (spawn timer, lifetime, collection)
@@ -232,6 +293,9 @@ void Game::Update(float dt)
 
     // 3b3. Shield impact FX aging (flash + ripple)
     UpdateShieldImpacts(dt);
+
+    // 3b4. Asteroid debris FX aging (rock chips + sparks)
+    UpdateAsteroidFX(dt);
 
     // 3c. Activation delay: at game start and after player respawn, enemies
     // hold position inside the view for ENEMY_ACTIVATION_DELAY seconds
@@ -733,6 +797,34 @@ void Game::Draw()
     // (Aiming reticle is drawn in screen space during the HUD pass —
     // see DrawReticle — so it stays glued to the cursor at any zoom.)
 
+    // Meteor flame trails render behind the rocks themselves
+    DrawMeteorFlames();
+
+    // Asteroids: world-wide field, frustum-culled so only rocks inside
+    // (or near) the view are submitted to the GPU each frame.
+    {
+        const float halfViewW = m_camera.offset.x / m_camera.zoom + 120.0f;
+        const float halfViewH = m_camera.offset.y / m_camera.zoom + 120.0f;
+        const float aMinX = m_camera.target.x - halfViewW;
+        const float aMaxX = m_camera.target.x + halfViewW;
+        const float aMinY = m_camera.target.y - halfViewH;
+        const float aMaxY = m_camera.target.y + halfViewH;
+        for (const Asteroid& asteroid : m_asteroids)
+        {
+            if (asteroid.position.x < aMinX || asteroid.position.x > aMaxX ||
+                asteroid.position.y < aMinY || asteroid.position.y > aMaxY)
+            {
+                continue;
+            }
+            asteroid.Draw();
+        }
+    }
+
+    // Asteroid debris + blast shockwaves + animated explosions
+    DrawAsteroidDebris();
+    DrawAsteroidBlasts();
+    DrawAsteroidExplosions();
+
     // Healing glow behind the ship (GameFX.cpp)
     DrawHealGlow();
 
@@ -1073,7 +1165,25 @@ void Game::CheckBulletEnemyHits()
             }
         }
 
-        // A bullet damages at most ONE enemy, then is destroyed
+        // Asteroids are valid bullet targets too (hitKind 4). The closest
+        // asteroid wins the hit, same closest-target rule as the enemies.
+        int hitAsteroid = -1;
+        for (int i = 0; i < static_cast<int>(m_asteroids.size()); ++i)
+        {
+            const Asteroid& asteroid = m_asteroids[i];
+            if (asteroid.Touches(bulletCenter, BULLET_RADIUS))
+            {
+                const float d = asteroid.DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 4;
+                    hitAsteroid = i;
+                    bestDist = d;
+                }
+            }
+        }
+
+        // A bullet damages at most ONE target (enemy or asteroid), then is destroyed
         if (hitKind == 1)
         {
             m_testEnemy.TakeDamage(bullet.damage);
@@ -1105,6 +1215,23 @@ void Game::CheckBulletEnemyHits()
             if (m_bomber.IsDestroyed())
             {
                 m_score += ENEMY3_KILL_SCORE;
+            }
+        }
+        else if (hitKind == 4 && hitAsteroid >= 0)
+        {
+            Asteroid& asteroid = m_asteroids[hitAsteroid];
+            // Capture FX data before the corpse is culled next update.
+            const Vector2 debrisPos = asteroid.position;
+            const float debrisRadius = asteroid.collisionRadius;
+            asteroid.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (asteroid.IsDestroyed())
+            {
+                // Full destruction package: animated strip + shockwave +
+                // debris + explosion 1.wav (rate-limited inside).
+                SpawnAsteroidExplosion(debrisPos, debrisRadius * 2.0f);
+                SpawnAsteroidBlast(debrisPos, debrisRadius);
+                SpawnAsteroidDebris(debrisPos, debrisRadius);
             }
         }
     }
@@ -1306,4 +1433,418 @@ void Game::UpdateBombs(float dt)
     m_bombs.erase(std::remove_if(m_bombs.begin(), m_bombs.end(),
         [](const Bomb& bomb) { return bomb.IsFinished(); }),
         m_bombs.end());
+}
+
+// ----------------------------------------------------------------------------
+// Asteroids
+// ----------------------------------------------------------------------------
+
+void Game::SpawnAsteroid()
+{
+    if (m_asteroids.size() >= ASTEROID_FIELD_TARGET)
+    {
+        return; // caller retries shortly
+    }
+
+    // Weighted size roll: small and medium rocks only — the Large class
+    // is excluded from gameplay entirely (its sprites/assets remain).
+    // The 50/35 small/medium weights are kept proportional (50/50).
+    const int roll = GetRandomValue(0, 99);
+    const AsteroidSizeClass cls =
+        (roll < 50) ? AsteroidSizeClass::Small : AsteroidSizeClass::Medium;
+    const float classRadius = Asteroid::RadiusForClass(cls);
+
+    float speedMin, speedMax;
+    switch (cls)
+    {
+    case AsteroidSizeClass::Small:  speedMin = ASTEROID_SPEED_SMALL_MIN;  speedMax = ASTEROID_SPEED_SMALL_MAX;  break;
+    case AsteroidSizeClass::Medium: speedMin = ASTEROID_SPEED_MEDIUM_MIN; speedMax = ASTEROID_SPEED_MEDIUM_MAX; break;
+    default:                        speedMin = ASTEROID_SPEED_LARGE_MIN;  speedMax = ASTEROID_SPEED_LARGE_MAX;  break;
+    }
+    const float jitter = 1.0f + (static_cast<float>(GetRandomValue(-100, 100)) / 100.0f) * ASTEROID_SPEED_JITTER;
+    const float speed = (speedMin + static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * (speedMax - speedMin)) * jitter;
+
+    const float minPlayerDistSq = ASTEROID_SPAWN_MIN_PLAYER_DIST * ASTEROID_SPAWN_MIN_PLAYER_DIST;
+
+    // Random position ANYWHERE in the world — the field is environmental,
+    // not tied to the camera. Rejected if too close to the player or if it
+    // would overlap an existing asteroid (keeps initial placement clean).
+    for (int attempt = 0; attempt < ASTEROID_SPAWN_MAX_ATTEMPTS; ++attempt)
+    {
+        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const Vector2 pos = {
+            ASTEROID_WORLD_INSET + rx * (m_worldWidth - ASTEROID_WORLD_INSET * 2.0f),
+            ASTEROID_WORLD_INSET + ry * (m_worldHeight - ASTEROID_WORLD_INSET * 2.0f)
+        };
+
+        const float pdx = pos.x - m_player.m_position.x;
+        const float pdy = pos.y - m_player.m_position.y;
+        if (pdx * pdx + pdy * pdy < minPlayerDistSq)
+        {
+            continue;
+        }
+
+        bool overlaps = false;
+        for (const Asteroid& other : m_asteroids)
+        {
+            if (other.IsDestroyed())
+            {
+                continue;
+            }
+            const float reach = classRadius + other.collisionRadius + ASTEROID_MIN_SEPARATION_GAP;
+            const float dx = pos.x - other.position.x;
+            const float dy = pos.y - other.position.y;
+            if (dx * dx + dy * dy < reach * reach)
+            {
+                overlaps = true;
+                break;
+            }
+        }
+        if (overlaps)
+        {
+            continue;
+        }
+
+        // Random drift direction — field rocks wander the arena freely.
+        const float angle = static_cast<float>(GetRandomValue(0, 628)) / 100.0f;
+        const Vector2 velocity = { std::cos(angle) * speed, std::sin(angle) * speed };
+
+        m_asteroids.emplace_back(pos, velocity, cls);
+        return;
+    }
+    // No valid spot this attempt — skipped safely, retried on next tick.
+}
+
+void Game::UpdateAsteroids(float dt)
+{
+    // Population trickle: keeps the world-wide field topped up at random
+    // positions far from the player. Runs regardless of player state —
+    // the field is environmental and never freezes.
+    m_asteroidSpawnTimer -= dt;
+    if (m_asteroidSpawnTimer <= 0.0f)
+    {
+        if (static_cast<int>(m_asteroids.size()) < ASTEROID_FIELD_TARGET)
+        {
+            SpawnAsteroid();
+        }
+        m_asteroidSpawnTimer = ASTEROID_RESPAWN_INTERVAL;
+    }
+
+    // Move + rotate every asteroid (dt-driven, frame-rate independent)
+    for (Asteroid& asteroid : m_asteroids)
+    {
+        asteroid.Update(dt);
+    }
+
+    // Cull only what truly left the arena: destroyed corpses and rocks
+    // beyond the world bounds. The field itself persists everywhere.
+    m_asteroids.erase(std::remove_if(m_asteroids.begin(), m_asteroids.end(),
+        [&](const Asteroid& a)
+        {
+            return a.IsDestroyed() ||
+                   a.position.x < -ASTEROID_CULL_MARGIN ||
+                   a.position.x > m_worldWidth + ASTEROID_CULL_MARGIN ||
+                   a.position.y < -ASTEROID_CULL_MARGIN ||
+                   a.position.y > m_worldHeight + ASTEROID_CULL_MARGIN;
+        }),
+        m_asteroids.end());
+
+    // Asteroid-asteroid physical collisions: contact destroys BOTH rocks
+    // in a single explosion at the contact point. Each pair is visited
+    // once per frame (i<j), destroyed rocks are skipped immediately, and
+    // the per-frame blast cap prevents chain-reaction meltdowns.
+    CollideAsteroidPairs();
+
+    // Solid player collision: push-out + slide, then damage through the
+    // existing shield-aware TakeDamage path.
+    ResolvePlayerAsteroidContact();
+
+    // Critical-health meteor rain: spawn cadence + flame emission. Runs
+    // every frame but only spawns while health is strictly below 10%.
+    UpdateAsteroidRain(dt);
+}
+
+void Game::CollideAsteroidPairs()
+{
+    int blastsThisFrame = 0;
+    const int count = static_cast<int>(m_asteroids.size());
+
+    // Blast audio only fires for collisions inside the camera's view —
+    // off-screen rock impacts stay silent.
+    const float viewHalfW = m_camera.offset.x / m_camera.zoom;
+    const float viewHalfH = m_camera.offset.y / m_camera.zoom;
+    const float viewMinX = m_camera.target.x - viewHalfW;
+    const float viewMaxX = m_camera.target.x + viewHalfW;
+    const float viewMinY = m_camera.target.y - viewHalfH;
+    const float viewMaxY = m_camera.target.y + viewHalfH;
+
+    for (int i = 0; i < count; ++i)
+    {
+        Asteroid& a = m_asteroids[i];
+        if (a.IsDestroyed())
+        {
+            continue;
+        }
+        for (int j = i + 1; j < count; ++j)
+        {
+            // A may have been destroyed by an earlier pair in this same
+            // pass — a dead rock must not chain-destroy its remaining
+            // neighbours or spawn extra explosions for one contact.
+            if (a.IsDestroyed())
+            {
+                break;
+            }
+            Asteroid& b = m_asteroids[j];
+            if (b.IsDestroyed())
+            {
+                continue;
+            }
+
+            const float reach = a.collisionRadius + b.collisionRadius;
+            const float dx = b.position.x - a.position.x;
+            const float dy = b.position.y - a.position.y;
+            const float distSq = dx * dx + dy * dy;
+            if (distSq >= reach * reach)
+            {
+                continue;
+            }
+
+            // Contact = both rocks destroyed in ONE explosion at the
+            // actual contact point (surface of A toward B). The blast cap
+            // keeps simultaneous collisions from stacking dozens of
+            // explosions in a single frame.
+            if (blastsThisFrame < ASTEROID_MAX_PAIR_BLASTS)
+            {
+                const float dist = std::sqrt(distSq);
+                Vector2 contact = { (a.position.x + b.position.x) * 0.5f,
+                                    (a.position.y + b.position.y) * 0.5f };
+                if (dist > 0.001f)
+                {
+                    contact.x = a.position.x + (b.position.x - a.position.x) / dist * a.collisionRadius;
+                    contact.y = a.position.y + (b.position.y - a.position.y) / dist * a.collisionRadius;
+                }
+                const float blastRadius = reach * 0.5f;
+                SpawnAsteroidExplosion(contact, reach);
+                SpawnAsteroidBlast(contact, blastRadius);
+                SpawnAsteroidDebris(contact, blastRadius);
+                if (contact.x >= viewMinX && contact.x <= viewMaxX &&
+                    contact.y >= viewMinY && contact.y <= viewMaxY)
+                {
+                    TriggerAsteroidExplosionSound();
+                }
+                ++blastsThisFrame;
+            }
+
+            // Generous damage value guarantees destruction regardless of
+            // the rocks' remaining health — the collision itself is fatal.
+            a.TakeDamage(99999.0f);
+            b.TakeDamage(99999.0f);
+        }
+    }
+    // Corpses are erased by the next UpdateAsteroids cull pass; they are
+    // already inert (Touches/Draw/IsDestroyed all reject them).
+}
+
+void Game::ResolvePlayerAsteroidContact()
+{
+    if (m_player.m_isDead)
+    {
+        return; // dead ship is frozen; no collision or damage
+    }
+
+    // Any active shield — boost, E directional, or healing stone — protects
+    // against asteroid DAMAGE and rock destruction, but NOT against the
+    // physical obstacle: push-out/slide below still runs so the ship
+    // stays blocked. Checked via the real shield timers.
+    const bool shielded = m_player.m_isAccelerating ||
+                          m_player.m_directionalShieldTimer > 0.0f ||
+                          m_player.m_stoneShieldTimer > 0.0f;
+
+    for (Asteroid& asteroid : m_asteroids)
+    {
+        if (asteroid.IsDestroyed())
+        {
+            continue;
+        }
+
+        const float reach = asteroid.collisionRadius + SHIP_COLLISION_RADIUS + PLAYER_ASTEROID_SKIN;
+        const float dx = m_player.m_position.x - asteroid.position.x;
+        const float dy = m_player.m_position.y - asteroid.position.y;
+        const float distSq = dx * dx + dy * dy;
+        if (distSq >= reach * reach)
+        {
+            continue;
+        }
+
+        // Solid resolution: push the ship out along the contact normal so
+        // it can never overlap or tunnel inside the rock. Recomputed every
+        // frame, so diagonal approaches slide along the surface naturally.
+        const float dist = std::sqrt(distSq);
+        Vector2 normal = { 1.0f, 0.0f }; // fallback for exact-center overlap
+        if (dist > 0.001f)
+        {
+            normal = { dx / dist, dy / dist };
+        }
+        const float push = reach - dist;
+        m_player.m_position.x += normal.x * push;
+        m_player.m_position.y += normal.y * push;
+
+        // Remove the velocity component driving INTO the rock so the ship
+        // scrapes along the surface instead of jittering against it.
+        const float vn = m_player.m_velocity.x * normal.x +
+                         m_player.m_velocity.y * normal.y;
+        if (vn < 0.0f)
+        {
+            m_player.m_velocity.x -= normal.x * vn;
+            m_player.m_velocity.y -= normal.y * vn;
+        }
+
+        // Damage still flows through the existing path: shields are
+        // consulted first (ram direction = asteroid -> player), and
+        // TakeDamage enforces invulnerability so contact can't multi-hit.
+        // An active shield blocks ALL asteroid damage outright.
+        if (!shielded && !m_player.ShieldBlocksThreat(normal))
+        {
+            m_player.TakeDamage(ASTEROID_CONTACT_DAMAGE);
+        }
+
+        // Contact destroys the rock — but only when unshielded.
+        // Invulnerability gates damage, never the collision; a shield
+        // gates both damage AND destruction while still letting the
+        // push-out above physically block the ship.
+        if (shielded)
+        {
+            continue;
+        }
+        const Vector2 contact = {
+            asteroid.position.x + normal.x * asteroid.collisionRadius,
+            asteroid.position.y + normal.y * asteroid.collisionRadius
+        };
+        asteroid.TakeDamage(99999.0f);
+        SpawnAsteroidExplosion(contact, asteroid.collisionRadius * 2.0f);
+        SpawnAsteroidBlast(contact, asteroid.collisionRadius);
+        SpawnAsteroidDebris(contact, asteroid.collisionRadius);
+        TriggerAsteroidExplosionSound();
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Critical-health meteor rain
+// ----------------------------------------------------------------------------
+
+void Game::SpawnMeteor()
+{
+    // Spawn band: just above the camera's visible top edge, spread across
+    // its full width — computed from the live camera so it tracks the
+    // player automatically.
+    const float halfViewW = m_camera.offset.x / m_camera.zoom;
+    const float halfViewH = m_camera.offset.y / m_camera.zoom;
+    const float viewMinX = m_camera.target.x - halfViewW;
+    const float viewMaxX = m_camera.target.x + halfViewW;
+    const float viewTopY = m_camera.target.y - halfViewH;
+
+    for (int attempt = 0; attempt < RAIN_MAX_SPAWN_ATTEMPTS; ++attempt)
+    {
+        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        float x = viewMinX + rx * (viewMaxX - viewMinX);
+        if (x < 60.0f) x = 60.0f;
+        if (x > m_worldWidth - 60.0f) x = m_worldWidth - 60.0f;
+
+        // Never drop a rock on the ship's head.
+        if (std::fabs(x - m_player.m_position.x) < RAIN_MIN_PLAYER_X)
+        {
+            continue;
+        }
+
+        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float y = viewTopY - RAIN_SPAWN_ABOVE_VIEW -
+                         ry * RAIN_SPAWN_HEIGHT_JITTER;
+
+        const float speed = RAIN_FALL_SPEED_MIN +
+            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f *
+            (RAIN_FALL_SPEED_MAX - RAIN_FALL_SPEED_MIN);
+
+        // Same small/medium mix as the field — Large stays excluded.
+        const AsteroidSizeClass cls =
+            (GetRandomValue(0, 99) < 50) ? AsteroidSizeClass::Small
+                                         : AsteroidSizeClass::Medium;
+
+        m_asteroids.emplace_back(Vector2{ x, y }, Vector2{ 0.0f, speed }, cls, true);
+        return;
+    }
+}
+
+void Game::UpdateAsteroidRain(float dt)
+{
+    // Spawn cadence: the timer always ticks (never stalls while critical),
+    // but rocks are only created while health is strictly below 10%.
+    m_rainSpawnTimer -= dt;
+    if (m_rainSpawnTimer <= 0.0f)
+    {
+        m_rainSpawnTimer = RAIN_SPAWN_INTERVAL_MIN +
+            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f *
+            (RAIN_SPAWN_INTERVAL_MAX - RAIN_SPAWN_INTERVAL_MIN);
+
+        const bool critical = !m_player.m_isDead &&
+                              m_player.m_health < RAIN_HEALTH_THRESHOLD;
+        if (critical)
+        {
+            int liveMeteors = 0;
+            for (const Asteroid& a : m_asteroids)
+            {
+                if (a.isMeteor && !a.IsDestroyed())
+                {
+                    ++liveMeteors;
+                }
+            }
+            if (liveMeteors < RAIN_MAX_METEORS)
+            {
+                SpawnMeteor();
+            }
+        }
+    }
+
+    // Flame emission: two motes per live meteor per frame. They spawn at
+    // the rock and drift only slightly, so the fast-falling rock leaves a
+    // short trail above itself — reads as a meteor entering the atmosphere.
+    if (m_meteorFlames.size() < FLAME_MAX_PARTICLES)
+    {
+        static const Color FLAME_COLORS[] =
+        {
+            { 255, 140,  40, 255 },  // orange
+            { 255, 200,  70, 255 },  // yellow
+            { 235,  80,  25, 255 },  // red-orange
+            { 255, 110,  30, 255 },  // deep ember
+        };
+        constexpr int FLAME_COLOR_COUNT =
+            sizeof(FLAME_COLORS) / sizeof(FLAME_COLORS[0]);
+
+        for (const Asteroid& a : m_asteroids)
+        {
+            if (!a.isMeteor || a.IsDestroyed())
+            {
+                continue;
+            }
+            for (int i = 0; i < 2; ++i)
+            {
+                MeteorFlame mote;
+                mote.position = {
+                    a.position.x + static_cast<float>(GetRandomValue(-8, 8)),
+                    a.position.y + static_cast<float>(GetRandomValue(-8, 8))
+                };
+                mote.velocity = {
+                    static_cast<float>(GetRandomValue(-30, 30)),
+                    30.0f + static_cast<float>(GetRandomValue(0, 60))
+                };
+                mote.maxLife = 0.25f +
+                    static_cast<float>(GetRandomValue(0, 100)) / 100.0f * 0.20f;
+                mote.life = mote.maxLife;
+                mote.size = 1.8f +
+                    static_cast<float>(GetRandomValue(0, 30)) / 10.0f;
+                mote.color = FLAME_COLORS[GetRandomValue(0, FLAME_COLOR_COUNT - 1)];
+                m_meteorFlames.push_back(mote);
+            }
+        }
+    }
 }

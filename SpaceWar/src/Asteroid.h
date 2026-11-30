@@ -1,49 +1,77 @@
 // Asteroid.h
-// Purpose: Defines the Asteroid class representing environmental obstacles
-// that the player must avoid or destroy.
+// Purpose: Defines the Asteroid class — an environmental hazard that drifts
+// through the world, rotates slowly, damages the player on contact, and can
+// be destroyed by player projectiles.
 //
 // Attributes:
-// - position: Current (x, y) position of the asteroid.
-// - velocity: Movement direction and speed vector.
-// - size: Radius or scale factor of the asteroid.
-// - rotation: Current rotation angle in degrees.
-// - rotationSpeed: Speed of rotation in degrees per second.
-// - health: Current durability of the asteroid.
-// - texture: Sprite (Texture2D) used to render the asteroid.
-// - active: Whether the asteroid is currently active in the game world.
+// - position: World-space (x, y) of the asteroid center.
+// - velocity: Drift vector (pixels per second), set by Game at spawn.
+// - rotation / rotationSpeed: Spin state in radians / radians per second.
+// - collisionRadius: Approximate circular hit radius for collisions.
+// - health: Hit points; the asteroid is destroyed at 0.
+// - sizeClass: Small / Medium / Large tuning bucket.
+// - srcRect / drawScale / drawWidth / drawHeight: sprite region inside the
+//   shared 512x512 asteroid sheet plus its world-space draw size.
 //
 // Methods:
-// - Update(float deltaTime): Updates asteroid position and rotation.
-// - Draw(): Renders the rotating asteroid sprite.
-// - GetBounds(): Returns the collision rectangle for hit detection.
-// - IsOffScreen(): Returns true if the asteroid has left the visible screen.
+// - Update(float dt): Moves and rotates the asteroid (frame-rate independent).
+// - Draw(): Renders the rotating sprite from the shared sheet.
+// - TakeDamage(float) / IsDestroyed(): projectile damage path.
+// - Touches(Vector2, float) / DistanceTo(Vector2): collision queries.
 
 #pragma once
 
 #include "raylib.h"
 
+// Size buckets drive health, collision radius, sprite pool, and rotation feel.
+enum class AsteroidSizeClass { Small, Medium, Large };
+
 class Asteroid
 {
+    // Grant Game direct access to position/sizeClass for debris FX and
+    // culling — same friendship pattern as Player/Enemy, no getters.
+    friend class Game;
+
 private:
     Vector2 position;
     Vector2 velocity;
-    float size;
-    float rotation;
-    float rotationSpeed;
-    int health;
-    Texture2D texture;
-    bool active;
+    float   rotation;        // radians
+    float   rotationSpeed;   // radians per second (sign = direction)
+    float   collisionRadius;
+    float   health;
+    AsteroidSizeClass sizeClass;
+
+    Rectangle srcRect;   // region inside the shared asteroid sprite sheet
+    float     drawScale; // world pixels per source pixel
+    float     drawWidth;
+    float     drawHeight;
+
+    // Critical-health meteor rain marker: Game sets this on rocks spawned
+    // by the rain event so it can emit flame particles for them. Gameplay
+    // (movement, collisions, damage) is identical to field asteroids.
+    bool isMeteor;
+
+    // Picks a sprite variant for the size class and derives draw scale,
+    // collision radius, health, and a randomized spin from class tuning.
+    void InitFromClass(AsteroidSizeClass cls);
 
 public:
-    // Constructor and Destructor
     Asteroid();
-    ~Asteroid();
+    Asteroid(Vector2 spawnPos, Vector2 driftVelocity, AsteroidSizeClass cls,
+             bool meteor = false);
 
-    // Lifecycle methods
     void Update(float deltaTime);
     void Draw() const;
 
-    // Utility and collision methods
-    Rectangle GetBounds() const;
-    bool IsOffScreen() const;
+    // Collision radius for a size class — used by Game for spawn separation
+    // before an Asteroid instance exists. Centralizes class tuning here.
+    static float RadiusForClass(AsteroidSizeClass cls);
+
+    // Projectile damage entry point (same pattern as Enemy::TakeDamage)
+    void TakeDamage(float damageAmount);
+    bool IsDestroyed() const;
+
+    // Circle-vs-circle tests used by Game for player/bullet collisions
+    bool Touches(Vector2 otherPos, float otherRadius) const;
+    float DistanceTo(Vector2 worldPos) const;
 };

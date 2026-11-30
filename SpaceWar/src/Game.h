@@ -97,6 +97,65 @@ private:
     std::vector<HealingStone> m_healingStones; // Active healing pickups
     float m_stoneSpawnTimer;                   // Countdown to next spawn attempt
 
+    // Asteroids: environmental hazards drifting through the world.
+    // Game owns the collection, spawning, culling, and collision checks;
+    // each Asteroid owns its own movement/rotation/health/sprite.
+    std::vector<Asteroid> m_asteroids;
+    float m_asteroidSpawnTimer; // Countdown to next asteroid spawn
+
+    // Asteroid destruction FX: rock-colored debris chips + brief sparks,
+    // spawned once per kill, limited lifetime (GameFX.cpp).
+    struct AsteroidDebris
+    {
+        Vector2 position;
+        Vector2 velocity;
+        float   life;
+        float   maxLife;
+        float   size;
+        Color   color;
+    };
+    std::vector<AsteroidDebris> m_asteroidDebris;
+
+    // Asteroid blast FX: one expanding shockwave ring + flash per
+    // destruction event (projectile kill or asteroid-asteroid collision).
+    struct AsteroidBlast
+    {
+        Vector2 position;
+        float   radius;   // blast radius scaled to the destroyed rock
+        float   timer;
+    };
+    std::vector<AsteroidBlast> m_asteroidBlasts;
+
+    // Asteroid explosion FX: one animated enemy-destruction sprite strip
+    // per asteroid-asteroid collision. Lives independently of the rocks so
+    // corpses can be culled while the explosion keeps playing (GameFX.cpp).
+    struct AsteroidExplosion
+    {
+        Vector2 position;
+        float   timer;  // seconds since spawn
+        int     strip;  // index into the explosion strip table
+        float   scale;  // world pixels per source pixel
+    };
+    std::vector<AsteroidExplosion> m_asteroidExplosions;
+
+    // Critical-health meteor rain (health < 10%): rocks spawn above the
+    // camera view and fall vertically. They are ordinary Asteroids flagged
+    // isMeteor, so every existing collision/destruction rule applies.
+    float m_rainSpawnTimer;
+
+    // Meteor flame trail: short-lived procedural particles emitted behind
+    // each falling rock. Pure FX — no gameplay effect.
+    struct MeteorFlame
+    {
+        Vector2 position;
+        Vector2 velocity;
+        float   life;
+        float   maxLife;
+        float   size;
+        Color   color;
+    };
+    std::vector<MeteorFlame> m_meteorFlames;
+
     // Healing-stone collection FX: lightweight homing particles + burst
     // rings spawned once per pickup, plus a brief yellow glow on the player.
     struct CollectParticle
@@ -154,6 +213,23 @@ private:
 
     // Internal helper to smoothly move camera.target toward m_player.m_position
     void UpdateCamera(float dt);
+
+    // Asteroid management
+    void UpdateAsteroids(float dt);
+    void SpawnAsteroid();
+    void CollideAsteroidPairs();        // asteroid-asteroid destructive collisions
+    void ResolvePlayerAsteroidContact(); // solid push-out/slide + damage
+    void UpdateAsteroidFX(float dt);
+    void SpawnAsteroidDebris(Vector2 pos, float radius);
+    void SpawnAsteroidBlast(Vector2 pos, float radius);
+    void SpawnAsteroidExplosion(Vector2 pos, float collisionReach);
+    void TriggerAsteroidExplosionSound(); // one-shot blast SFX, qualifying events only
+    void UpdateAsteroidRain(float dt);  // critical-health meteor spawning + flame emission
+    void SpawnMeteor();                 // one falling rock above the camera view
+    void DrawMeteorFlames() const;      // GameFX.cpp — flame trails behind meteors
+    void DrawAsteroidDebris() const;
+    void DrawAsteroidBlasts() const;
+    void DrawAsteroidExplosions() const;
 
     // Projectile management
     void SpawnPlayerBullet();

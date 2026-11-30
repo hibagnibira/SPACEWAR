@@ -8,6 +8,7 @@
 #include "Game.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 // ----------------------------------------------------------------------------
 // Healing-stone collection FX (visual only — no gameplay effect)
@@ -25,6 +26,34 @@ constexpr float HEAL_GLOW_DURATION      = 1.2f;  // yellow glow around player
 constexpr float SHIELD_IMPACT_DURATION    = 0.30f; // flash + ripple lifetime
 constexpr float SHIELD_IMPACT_FLASH_TIME  = 0.12f; // bright flash portion
 constexpr float SHIELD_IMPACT_MAX_RADIUS  = 36.0f; // ripple end radius, px
+
+// ----------------------------------------------------------------------------
+// Asteroid destruction FX (visual only — rocks are removed by Game)
+// ----------------------------------------------------------------------------
+constexpr float DEBRIS_LIFE_MIN   = 0.45f;  // seconds
+constexpr float DEBRIS_LIFE_MAX   = 0.90f;
+constexpr float DEBRIS_SPEED_BASE = 140.0f;// px/s at radius ~24, scales with size
+constexpr float DEBRIS_DRAG       = 3.0f;   // exponential velocity damping /s
+constexpr int   DEBRIS_CHIPS_PER_10PX = 3;  // chip count scales with rock radius
+
+// ----------------------------------------------------------------------------
+// Asteroid blast FX (visual only — expanding shockwave ring + hot core)
+// ----------------------------------------------------------------------------
+constexpr float BLAST_DURATION      = 0.45f; // ring lifetime, seconds
+constexpr float BLAST_MAX_RADIUS    = 90.0f;// ring end radius at radius=90
+constexpr float BLAST_FLASH_TIME    = 0.10f; // hot core phase
+
+// ----------------------------------------------------------------------------
+// Asteroid explosion strips (enemy "Destruction" PNG sheets, visual FX only)
+// ----------------------------------------------------------------------------
+constexpr float EXPLOSION_DURATION       = 0.90f; // one full strip, seconds
+// Asteroid explosion audio uses a single shared WAV (see ExplosionAssets);
+// each qualifying collision event triggers it exactly once at spawn time.
+constexpr float EXPLOSION_WORLD_MIN      = 72.0f; // smallest blast draw size
+constexpr float EXPLOSION_WORLD_MAX      = 460.0f;// largest blast draw size
+// Combined rock radii above which a pair explosion uses the large
+// (128px-frame) destruction strips instead of the small (64px) ones.
+constexpr float LARGE_EXPLOSION_REACH    = 100.0f;
 
 // ----------------------------------------------------------------------------
 // Healing-stone collection FX
@@ -101,6 +130,291 @@ void Game::UpdateCollectEffects(float dt)
     {
         m_healGlowTimer -= dt;
         if (m_healGlowTimer < 0.0f) m_healGlowTimer = 0.0f;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Asteroid destruction FX
+// ----------------------------------------------------------------------------
+
+void Game::SpawnAsteroidDebris(Vector2 pos, float radius)
+{
+    // Rock-toned palette matching the asteroid sprites (warm gray-brown).
+    static const Color ROCK_COLORS[] =
+    {
+        { 118, 112, 104, 255 },
+        {  88,  84,  78, 255 },
+        { 148, 138, 122, 255 },
+        {  70,  66,  60, 255 },
+    };
+    constexpr int ROCK_COLOR_COUNT = sizeof(ROCK_COLORS) / sizeof(ROCK_COLORS[0]);
+
+    // Chip count scales with the destroyed rock's size (clamped for perf).
+    int chipCount = static_cast<int>(radius / 10.0f) * DEBRIS_CHIPS_PER_10PX + 6;
+    if (chipCount > 26) chipCount = 26;
+
+    for (int i = 0; i < chipCount; ++i)
+    {
+        const float angle = static_cast<float>(GetRandomValue(0, 628)) / 100.0f;
+        const float speed = DEBRIS_SPEED_BASE * (radius / 24.0f) *
+            (0.5f + static_cast<float>(GetRandomValue(0, 100)) / 100.0f);
+        AsteroidDebris chip;
+        chip.position = pos;
+        chip.velocity = { std::cos(angle) * speed, std::sin(angle) * speed };
+        chip.maxLife = DEBRIS_LIFE_MIN +
+            static_cast<float>(GetRandomValue(0, 100)) / 100.0f * (DEBRIS_LIFE_MAX - DEBRIS_LIFE_MIN);
+        chip.life = chip.maxLife;
+        chip.size = 1.5f + static_cast<float>(GetRandomValue(0, 30)) / 10.0f; // 1.5-4.5 px
+        chip.color = ROCK_COLORS[GetRandomValue(0, ROCK_COLOR_COUNT - 1)];
+        m_asteroidDebris.push_back(chip);
+    }
+}
+
+void Game::SpawnAsteroidBlast(Vector2 pos, float radius)
+{
+    m_asteroidBlasts.push_back({ pos, radius, 0.0f });
+}
+
+// ----------------------------------------------------------------------------
+// Explosion assets: four enemy-1 "Destruction" sprite strips + two sounds.
+// Each PNG is a horizontal strip of square frames (frame size = strip
+// height). Trailing empty frames were trimmed from frameCount. Everything
+// is loaded once process-wide via a static holder and released at exit —
+// individual explosions never load textures or sounds.
+// ----------------------------------------------------------------------------
+namespace
+{
+    struct ExplosionStrip
+    {
+        Texture2D texture;
+        int frameW;
+        int frameH;
+        int frameCount; // usable (non-empty) frames
+    };
+
+    Texture2D LoadFxTexture(const char* relPath)
+    {
+        if (FileExists(relPath))
+        {
+            Texture2D tex = LoadTexture(relPath);
+            SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+            return tex;
+        }
+        const std::string debugPath = std::string("../../") + relPath;
+        Texture2D tex = LoadTexture(debugPath.c_str());
+        SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+        return tex;
+    }
+
+    Sound LoadFxSound(const char* relPath)
+    {
+        if (FileExists(relPath))
+        {
+            return LoadSound(relPath);
+        }
+        const std::string debugPath = std::string("../../") + relPath;
+        return LoadSound(debugPath.c_str());
+    }
+
+    struct ExplosionAssets
+    {
+        // Indices 0-1 = small/medium collisions, 2-3 = large collisions.
+        ExplosionStrip strips[4];
+        // Single asteroid explosion sound — triggered once per qualifying
+        // collision event (player contact / visible asteroid-asteroid hit).
+        Sound explosionSound;
+
+        ExplosionAssets()
+        {
+            constexpr const char* STRIP_PATHS[] =
+            {
+                "assets/enemies/enemy 1/Destruction/PNGs/Fighter Destruction.png",     // 64px x 8
+                "assets/enemies/enemy 1/Destruction/PNGs/Bomber Destruction.png",      // 64px x 8
+                "assets/enemies/enemy 1/Destruction/PNGs/Dreadnought Destruction.png", // 128px x 12
+                "assets/enemies/enemy 1/Destruction/PNGs/Battlecruiser Destruction.png"// 128px x 14
+            };
+            constexpr int STRIP_W[] = { 64, 64, 128, 128 };
+            constexpr int STRIP_FRAMES[] = { 8, 8, 12, 14 };
+            for (int i = 0; i < 4; ++i)
+            {
+                strips[i].texture = LoadFxTexture(STRIP_PATHS[i]);
+                strips[i].frameW = STRIP_W[i];
+                strips[i].frameH = STRIP_W[i]; // strips are square frames
+                strips[i].frameCount = (strips[i].texture.id != 0)
+                                     ? STRIP_FRAMES[i] : 0;
+            }
+
+            explosionSound = LoadFxSound("assets/Sound effects/background/astroids_exploision1.wav");
+            if (explosionSound.frameCount > 0) SetSoundVolume(explosionSound, 0.65f);
+        }
+        ~ExplosionAssets()
+        {
+            for (int i = 0; i < 4; ++i)
+            {
+                if (strips[i].texture.id != 0) UnloadTexture(strips[i].texture);
+            }
+            if (explosionSound.frameCount > 0) UnloadSound(explosionSound);
+        }
+    };
+
+    const ExplosionAssets& GetExplosionAssets()
+    {
+        static ExplosionAssets assets;
+        return assets;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// SpawnAsteroidExplosion
+// Queues one animated strip at the destruction point. Visual only — audio
+// is triggered separately and exactly once by the qualifying collision
+// event (see TriggerAsteroidExplosionSound), never by this function or
+// by the animation update/draw path.
+// ----------------------------------------------------------------------------
+void Game::SpawnAsteroidExplosion(Vector2 pos, float collisionReach)
+{
+    const ExplosionAssets& assets = GetExplosionAssets();
+
+    // Small/medium rocks get the 64px strips; anything involving a large
+    // rock gets the 128px strips for a proportionally bigger fireball.
+    const int stripIndex = (collisionReach > LARGE_EXPLOSION_REACH)
+                         ? 2 + GetRandomValue(0, 1)
+                         : GetRandomValue(0, 1);
+    const ExplosionStrip& strip = assets.strips[stripIndex];
+    if (strip.frameCount <= 0)
+    {
+        return; // asset missing — debris/blast FX still cover the event
+    }
+
+    float worldSize = collisionReach * 2.4f;
+    if (worldSize < EXPLOSION_WORLD_MIN) worldSize = EXPLOSION_WORLD_MIN;
+    if (worldSize > EXPLOSION_WORLD_MAX) worldSize = EXPLOSION_WORLD_MAX;
+
+    m_asteroidExplosions.push_back({ pos, 0.0f, stripIndex,
+                                     worldSize / static_cast<float>(strip.frameW) });
+}
+
+// ----------------------------------------------------------------------------
+// TriggerAsteroidExplosionSound
+// Plays astroids_exploision1.wav exactly once. Called only at the moment a
+// qualifying collision is registered — player contact, or an
+// asteroid-asteroid hit inside the camera view. Projectile kills and the
+// animation update/draw paths never reach this function.
+// ----------------------------------------------------------------------------
+void Game::TriggerAsteroidExplosionSound()
+{
+    const ExplosionAssets& assets = GetExplosionAssets();
+    if (assets.explosionSound.frameCount > 0)
+    {
+        PlaySound(assets.explosionSound);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// SpawnAsteroidImpactFX — REMOVED
+// Player<->asteroid contact now uses the full destruction package
+// (SpawnAsteroidExplosion + blast + debris), same as every other kill.
+// ----------------------------------------------------------------------------
+
+void Game::UpdateAsteroidFX(float dt)
+{
+    const float drag = std::exp(-DEBRIS_DRAG * dt);
+    for (auto it = m_asteroidDebris.begin(); it != m_asteroidDebris.end(); )
+    {
+        it->life -= dt;
+        if (it->life <= 0.0f)
+        {
+            it = m_asteroidDebris.erase(it);
+            continue;
+        }
+        it->velocity.x *= drag;
+        it->velocity.y *= drag;
+        it->position.x += it->velocity.x * dt;
+        it->position.y += it->velocity.y * dt;
+        ++it;
+    }
+
+    for (auto it = m_asteroidBlasts.begin(); it != m_asteroidBlasts.end(); )
+    {
+        it->timer += dt;
+        if (it->timer >= BLAST_DURATION)
+        {
+            it = m_asteroidBlasts.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    for (auto it = m_asteroidExplosions.begin(); it != m_asteroidExplosions.end(); )
+    {
+        it->timer += dt;
+        if (it->timer >= EXPLOSION_DURATION)
+        {
+            it = m_asteroidExplosions.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    // Meteor flame motes: drift slightly, fade out, erase when dead.
+    for (auto it = m_meteorFlames.begin(); it != m_meteorFlames.end(); )
+    {
+        it->life -= dt;
+        if (it->life <= 0.0f)
+        {
+            it = m_meteorFlames.erase(it);
+            continue;
+        }
+        it->position.x += it->velocity.x * dt;
+        it->position.y += it->velocity.y * dt;
+        ++it;
+    }
+
+}
+
+void Game::DrawAsteroidDebris() const
+{
+    for (const AsteroidDebris& chip : m_asteroidDebris)
+    {
+        const float fade = chip.life / chip.maxLife; // 1 -> 0
+        const unsigned char alpha = static_cast<unsigned char>(230.0f * fade);
+        DrawCircleV(chip.position, chip.size * (0.5f + fade * 0.5f),
+                    Color{ chip.color.r, chip.color.g, chip.color.b, alpha });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawAsteroidBlasts
+// Expanding rock-gray shockwave ring + hot flash core per destruction.
+// ----------------------------------------------------------------------------
+void Game::DrawAsteroidBlasts() const
+{
+    for (const AsteroidBlast& blast : m_asteroidBlasts)
+    {
+        const float t = blast.timer / BLAST_DURATION; // 0 -> 1
+
+        // Hot core flash in the first BLAST_FLASH_TIME seconds
+        if (blast.timer < BLAST_FLASH_TIME)
+        {
+            const float f = 1.0f - (blast.timer / BLAST_FLASH_TIME);
+            const unsigned char fa = static_cast<unsigned char>(220.0f * f);
+            const float coreR = blast.radius * (0.4f + 0.6f * f);
+            DrawCircleV(blast.position, coreR,
+                        Color{ 255, 205, 160, fa });   // warm ember
+            DrawCircleV(blast.position, coreR * 0.4f,
+                        Color{ 255, 240, 210, static_cast<unsigned char>(200.0f * f) });
+        }
+
+        // Expanding shockwave ring, radius scaled to the destroyed rock
+        const float maxR = blast.radius * (BLAST_MAX_RADIUS / 90.0f);
+        const float ringR = blast.radius * 0.3f + t * (maxR - blast.radius * 0.3f);
+        const unsigned char ra = static_cast<unsigned char>(200.0f * (1.0f - t));
+        DrawCircleLinesV(blast.position, ringR,
+                         Color{ 200, 190, 175, ra });   // dust-gray ring
     }
 }
 
@@ -247,5 +561,74 @@ void Game::DrawShieldImpacts() const
         const unsigned char ra = static_cast<unsigned char>(230.0f * (1.0f - t));
         DrawCircleLinesV(imp.position, radius,
                          Color{ imp.color.r, imp.color.g, imp.color.b, ra });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawAsteroidExplosions
+// Plays each queued destruction strip front-to-back at a fixed 0.5s, with a
+// gentle alpha fade over the last 20% so the final frames don't pop.
+// ----------------------------------------------------------------------------
+void Game::DrawAsteroidExplosions() const
+{
+    const ExplosionAssets& assets = GetExplosionAssets();
+
+    for (const AsteroidExplosion& boom : m_asteroidExplosions)
+    {
+        const ExplosionStrip& strip = assets.strips[boom.strip];
+        if (strip.frameCount <= 0)
+        {
+            continue;
+        }
+
+        // Frames 0-2 are skipped: the strip's opening poses are skipped so
+        // the blast reads as an immediate explosion. Per-frame timing is
+        // unchanged (EXPLOSION_DURATION / frameCount), so playback speed
+        // and total lifetime stay exactly as before.
+        if (strip.frameCount <= 3)
+        {
+            continue;
+        }
+        const float frameDuration = EXPLOSION_DURATION / strip.frameCount;
+        int frame = 3 + static_cast<int>(boom.timer / frameDuration);
+        if (frame >= strip.frameCount) frame = strip.frameCount - 1;
+
+        const Rectangle src = { static_cast<float>(frame * strip.frameW), 0.0f,
+                                static_cast<float>(strip.frameW),
+                                static_cast<float>(strip.frameH) };
+        const float w = strip.frameW * boom.scale;
+        const float h = strip.frameH * boom.scale;
+        const Rectangle dest = { boom.position.x - w * 0.5f,
+                                 boom.position.y - h * 0.5f, w, h };
+
+        float fade = 1.0f;
+        const float fadeStart = EXPLOSION_DURATION * 0.8f;
+        if (boom.timer > fadeStart)
+        {
+            fade = 1.0f - (boom.timer - fadeStart) / (EXPLOSION_DURATION - fadeStart);
+        }
+        const Color tint = { 255, 255, 255,
+                             static_cast<unsigned char>(255.0f * fade) };
+        DrawTexturePro(strip.texture, src, dest, { 0.0f, 0.0f }, 0.0f, tint);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawMeteorFlames
+// Fiery trail motes behind falling meteors: warm outer glow + bright core,
+// alpha fading with life so the trail thins out naturally. Drawn BEFORE
+// the asteroid sprites so the flame sits behind the rock.
+// ----------------------------------------------------------------------------
+void Game::DrawMeteorFlames() const
+{
+    for (const MeteorFlame& mote : m_meteorFlames)
+    {
+        const float fade = mote.life / mote.maxLife; // 1 -> 0
+        const unsigned char alpha = static_cast<unsigned char>(230.0f * fade);
+        DrawCircleV(mote.position, mote.size,
+                    Color{ mote.color.r, mote.color.g, mote.color.b, alpha });
+        DrawCircleV(mote.position, mote.size * 0.45f,
+                    Color{ 255, 235, 180,
+                           static_cast<unsigned char>(200.0f * fade) });
     }
 }
