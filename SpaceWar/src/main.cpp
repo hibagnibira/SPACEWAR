@@ -1,8 +1,7 @@
 // ============================================================================
 // File: main.cpp
-// Description: Test harness for the mouse-following movement mechanics in SPACEWAR.
-//              Tests autonomous steering, smooth arrival deceleration,
-//              stopping at the cursor without oscillation, and boundary clamping.
+// Description: SPACEWAR entry point. Runs the Game loop; Game owns the
+//              player and all gameplay audio.
 // ============================================================================
 
 #include "raylib.h"
@@ -13,23 +12,30 @@ int main()
     constexpr int screenWidth = 1280;
     constexpr int screenHeight = 720;
 
-    // 1. Initialize window
+    // 1. Initialize window + audio device once. Game/Player load their
+    //    permanent sound resources during construction.
     InitWindow(screenWidth, screenHeight, "SPACEWAR");
     SetTargetFPS(60);
+    InitAudioDevice();
 
-    // 2. Create Game object and initialize
-    Game game(screenWidth, screenHeight);
-    game.Init();
-
-    // 3. Main game loop (clean delegation with zero camera/player code)
-    while (!WindowShouldClose())
+    // Game lives in this scope so its destructor releases textures and all
+    // loaded audio while the graphics/audio devices are still open.
     {
-        const float dt = GetFrameTime();
-        game.Update(dt);
-        game.Draw();
+        // 2. Create Game object and initialize
+        Game game(screenWidth, screenHeight);
+        game.Init();
+
+        // 3. Main game loop
+        while (!WindowShouldClose())
+        {
+            const float dt = GetFrameTime();
+            game.Update(dt);
+            game.Draw();
+        }
     }
 
     // 4. Shutdown
     CloseWindow();
+    CloseAudioDevice();
     return 0;
 }

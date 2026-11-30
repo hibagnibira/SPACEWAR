@@ -681,6 +681,7 @@ void Game::UpdateHealingStones(float dt)
             // (ActivateStoneShield distributes HEALING_AMOUNT over time)
             // plus the complete-protection bubble — no instant heal.
             m_player.ActivateStoneShield(HEALING_AMOUNT);
+            m_player.PlayHealingStoneSounds();
             SpawnStoneCollectEffect(it->position);
             it = m_healingStones.erase(it);
             continue;
@@ -843,7 +844,6 @@ void Game::Draw()
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
-    // Hidden while dead — there is nothing to aim at.
     if (!m_player.m_isDead)
     {
         DrawReticle();
@@ -1135,6 +1135,7 @@ void Game::UpdateEnemyProjectiles(float dt)
                     m_shieldImpacts.push_back({
                         proj.ContactPointOnShip(m_player.m_position, SHIP_COLLISION_RADIUS),
                         ShieldImpactColor(blockedBy), 0.0f });
+                    m_player.PlayShieldImpactSound();
                 }
                 proj.Destroy();
             }

@@ -280,6 +280,47 @@ private:
     float m_burstTimer;
     int   m_shotBarrel;   // port-pair index for the pending shot
 
+    // ------------------------------------------------------------------------
+    // Player Audio (loaded once by the constructor, released by the destructor)
+    // One-shot effects are Sound; continuous/looping beds are Music streams.
+    // ------------------------------------------------------------------------
+    Sound m_weaponSounds[WEAPON_TYPE_COUNT]; // W1-W4, indexed like weapons
+    Sound m_accelerationSound;
+    Sound m_boostShieldSound;   // boost shield activation (boost_shield + E .wav)
+    Sound m_dirShieldSound;     // E shield activation (same file, own instance)
+    Sound m_shieldsEndingSound; // sheilds ending.wav — last shield deactivates
+    Sound m_boostEndingSound;
+    Sound m_shieldImpactSound;
+    Sound m_healingShieldSound;
+    Sound m_healthChargeSound;
+    Sound m_healingStoneSound;
+    Sound m_playerDamageSound;
+    Sound m_explosionSound1;
+    Sound m_explosionSound2;
+    Sound m_respawnSound;
+
+    Music m_engineMusic;    // spaceship.wav loop while alive
+    Music m_alarmMusic;     // critical-health warning loop
+    Music m_heartbeatMusic; // critical-health warning loop
+
+    bool m_enginePlaying;
+    bool m_criticalAudioActive;
+    bool m_boostAudioActive;     // boost-start sound armed, end sound pending
+    bool m_anyShieldWasActive;   // any shield was active last frame (last-shield edge)
+
+    void LoadAudio();
+    void UnloadAudio();
+    void StartEngineSound();
+    void StopEngineSound();
+    void StartCriticalAudio();
+    void StopCriticalAudio();
+    void PlayWeaponFireSound();
+    void PlayBoostStartSounds();
+    void PlayBoostEndSound();
+    void PlayPlayerDamageSound();
+    void PlayDeathExplosionSounds();
+    void PlayRespawnSound();
+
     void UpdateWeaponAnimation(float dt);
     // Flags one shot for Game to spawn: sets m_shotRequested, records which
     // muzzle barrel it came from, and restarts the weapon fire animation.
@@ -296,6 +337,10 @@ public:
     // delivered gradually over the shield's duration (rate = amount / 10s).
     // Called by Game when a healing stone is collected.
     void ActivateStoneShield(float healAmount);
+
+    // Event-driven audio triggered by Game-owned moments (not per-frame).
+    void PlayShieldImpactSound();
+    void PlayHealingStoneSounds();
 
     // Directional shield query: returns true when the E-shield is active and
     // a threat traveling along threatTravelDir (projectile/bomb velocity)

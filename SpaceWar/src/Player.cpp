@@ -170,6 +170,51 @@ namespace
     {
         return LoadPlayerTexture(std::string(FLAME_BASE_PATH) + fileName);
     }
+
+    // ----------------------------------------------------------------------------
+    // Player audio files live under assets/Sound effects/player/ and use the
+    // same assets/ -> ../../assets/ fallback as textures.
+    // ----------------------------------------------------------------------------
+    constexpr const char* SOUND_BASE_PATH = "Sound effects/player/";
+
+    std::string PlayerAudioPath(const char* fileName)
+    {
+        return std::string(SOUND_BASE_PATH) + fileName;
+    }
+
+    Sound LoadPlayerSound(const char* fileName)
+    {
+        const std::string relativePath = PlayerAudioPath(fileName);
+        const std::string rootPath = std::string("assets/") + relativePath;
+        if (FileExists(rootPath.c_str()))
+        {
+            return LoadSound(rootPath.c_str());
+        }
+
+        const std::string debugPath = std::string("../../") + rootPath;
+        return LoadSound(debugPath.c_str());
+    }
+
+    Music LoadPlayerMusic(const char* fileName)
+    {
+        const std::string relativePath = PlayerAudioPath(fileName);
+        const std::string rootPath = std::string("assets/") + relativePath;
+        if (FileExists(rootPath.c_str()))
+        {
+            return LoadMusicStream(rootPath.c_str());
+        }
+
+        const std::string debugPath = std::string("../../") + rootPath;
+        return LoadMusicStream(debugPath.c_str());
+    }
+
+    void PlaySoundSafe(Sound sound)
+    {
+        if (sound.stream.sampleRate > 0)
+        {
+            PlaySound(sound);
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -231,6 +276,10 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
     , m_burstBarrel(0)
     , m_burstTimer(0.0f)
     , m_shotBarrel(0)
+    , m_enginePlaying(false)
+    , m_criticalAudioActive(false)
+    , m_boostAudioActive(false)
+    , m_anyShieldWasActive(false)
 {
     for (int i = 0; i < 4; ++i)
     {
@@ -272,7 +321,9 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
 
     // Respawn FX state is armed by ArmRespawnFX() (called by Respawn()
     // and once by the constructor for the initial spawn).
+    LoadAudio();
     ArmRespawnFX();
+    StartEngineSound(); // engine bed begins with the initial materialization
 }
 
 // ----------------------------------------------------------------------------
@@ -281,6 +332,7 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
 // ----------------------------------------------------------------------------
 Player::~Player()
 {
+    UnloadAudio();
     for (int i = 0; i < 4; ++i)
     {
         UnloadTexture(m_hullTextures[i]);
@@ -297,6 +349,210 @@ Player::~Player()
         UnloadTexture(m_weaponTextures[i]);
         UnloadTexture(m_projectileTextures[i]);
     }
+}
+
+// ----------------------------------------------------------------------------
+// LoadAudio / UnloadAudio
+// All player sounds are loaded once here and released in the destructor.
+// Missing files are tolerated by raylib (sampleRate stays 0) and simply
+// never play; every required file was verified present in assets/.
+// ----------------------------------------------------------------------------
+void Player::LoadAudio()
+{
+    static const char* WEAPON_SOUND_FILES[WEAPON_TYPE_COUNT] =
+    {
+        "W1.wav", "W2.wav", "W3.wav", "W4.wav"
+    };
+    for (int i = 0; i < WEAPON_TYPE_COUNT; ++i)
+    {
+        m_weaponSounds[i] = LoadPlayerSound(WEAPON_SOUND_FILES[i]);
+        SetSoundVolume(m_weaponSounds[i], 0.70f);
+    }
+
+    m_accelerationSound   = LoadPlayerSound("acceleration.wav");
+    m_boostShieldSound    = LoadPlayerSound("boost_shield + E .wav");
+    m_dirShieldSound      = LoadPlayerSound("boost_shield + E .wav"); // same file, own instance
+    m_shieldsEndingSound  = LoadPlayerSound("sheilds ending.wav");     // actual filename (sic)
+    m_boostEndingSound    = LoadPlayerSound("Boost ending.wav");
+    m_shieldImpactSound   = LoadPlayerSound("Shield impact.wav");
+    m_healingShieldSound  = LoadPlayerSound("Healing Shields activation.mp3");
+    m_healthChargeSound   = LoadPlayerSound("health_charge.wav");
+    m_healingStoneSound   = LoadPlayerSound("Healing stone collection.wav");
+    m_playerDamageSound   = LoadPlayerSound("player damage.wav");
+    m_explosionSound1     = LoadPlayerSound("explosion 1.wav");
+    m_explosionSound2     = LoadPlayerSound("explosion 2.wav");
+    m_respawnSound        = LoadPlayerSound("respawn.wav");
+
+    SetSoundVolume(m_accelerationSound,  0.80f);
+    SetSoundVolume(m_boostShieldSound,   0.80f);
+    SetSoundVolume(m_dirShieldSound,     0.80f);
+    SetSoundVolume(m_shieldsEndingSound, 0.80f);
+    SetSoundVolume(m_boostEndingSound,   0.70f);
+    SetSoundVolume(m_shieldImpactSound,  0.90f);
+    SetSoundVolume(m_healingShieldSound, 0.80f);
+    SetSoundVolume(m_healthChargeSound,  0.80f);
+    SetSoundVolume(m_healingStoneSound,  0.90f);
+    SetSoundVolume(m_playerDamageSound,  0.90f);
+    SetSoundVolume(m_explosionSound1,    1.00f);
+    SetSoundVolume(m_explosionSound2,    1.00f);
+    SetSoundVolume(m_respawnSound,       0.90f);
+
+    m_engineMusic    = LoadPlayerMusic("spaceship.wav");
+    m_alarmMusic     = LoadPlayerMusic("alarm.wav");
+    m_heartbeatMusic = LoadPlayerMusic("heartbeat.wav");
+    m_engineMusic.looping = true;
+    m_alarmMusic.looping = true;
+    m_heartbeatMusic.looping = true;
+
+    SetMusicVolume(m_engineMusic,    0.35f);
+    SetMusicVolume(m_alarmMusic,     0.55f);
+    SetMusicVolume(m_heartbeatMusic, 0.55f);
+}
+
+void Player::UnloadAudio()
+{
+    StopEngineSound();
+    StopCriticalAudio();
+
+    for (int i = 0; i < WEAPON_TYPE_COUNT; ++i)
+    {
+        if (m_weaponSounds[i].stream.sampleRate > 0)
+        {
+            StopSound(m_weaponSounds[i]);
+            UnloadSound(m_weaponSounds[i]);
+        }
+    }
+
+    Sound* oneShots[] =
+    {
+        &m_accelerationSound, &m_boostShieldSound, &m_dirShieldSound,
+        &m_shieldsEndingSound, &m_boostEndingSound,
+        &m_shieldImpactSound, &m_healingShieldSound, &m_healthChargeSound,
+        &m_healingStoneSound, &m_playerDamageSound, &m_explosionSound1,
+        &m_explosionSound2, &m_respawnSound
+    };
+    for (Sound* sound : oneShots)
+    {
+        if (sound->stream.sampleRate > 0)
+        {
+            StopSound(*sound);
+            UnloadSound(*sound);
+        }
+    }
+
+    Music* streams[] = { &m_engineMusic, &m_alarmMusic, &m_heartbeatMusic };
+    for (Music* music : streams)
+    {
+        if (music->stream.sampleRate > 0)
+        {
+            StopMusicStream(*music);
+            UnloadMusicStream(*music);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Engine loop — continuous Music stream, started on spawn/respawn, stopped
+// exactly once on death. UpdateMusicStream is pumped from Update().
+// ----------------------------------------------------------------------------
+void Player::StartEngineSound()
+{
+    if (m_enginePlaying || m_engineMusic.stream.sampleRate == 0)
+    {
+        return;
+    }
+    PlayMusicStream(m_engineMusic);
+    m_enginePlaying = true;
+}
+
+void Player::StopEngineSound()
+{
+    if (!m_enginePlaying)
+    {
+        return;
+    }
+    StopMusicStream(m_engineMusic);
+    m_enginePlaying = false;
+}
+
+// ----------------------------------------------------------------------------
+// Critical-health warning pair — alarm + heartbeat run together as looping
+// streams for exactly as long as IsCriticalHealth() is true (same condition
+// that drives the visual FX clock), then stop on recovery or death.
+// ----------------------------------------------------------------------------
+void Player::StartCriticalAudio()
+{
+    if (m_criticalAudioActive ||
+        m_alarmMusic.stream.sampleRate == 0 ||
+        m_heartbeatMusic.stream.sampleRate == 0)
+    {
+        return;
+    }
+    PlayMusicStream(m_alarmMusic);
+    PlayMusicStream(m_heartbeatMusic);
+    m_criticalAudioActive = true;
+}
+
+void Player::StopCriticalAudio()
+{
+    if (!m_criticalAudioActive)
+    {
+        return;
+    }
+    StopMusicStream(m_alarmMusic);
+    StopMusicStream(m_heartbeatMusic);
+    m_criticalAudioActive = false;
+}
+
+// ----------------------------------------------------------------------------
+// One-shot gameplay sounds — each fires only on its real event, never per frame.
+// ----------------------------------------------------------------------------
+void Player::PlayWeaponFireSound()
+{
+    if (m_weapon == WeaponType::None)
+    {
+        return;
+    }
+    PlaySoundSafe(m_weaponSounds[static_cast<int>(m_weapon)]);
+}
+
+void Player::PlayBoostStartSounds()
+{
+    PlaySoundSafe(m_accelerationSound);
+    PlaySoundSafe(m_boostShieldSound); // boost shield activation
+}
+
+void Player::PlayBoostEndSound()
+{
+    PlaySoundSafe(m_boostEndingSound);
+}
+
+void Player::PlayPlayerDamageSound()
+{
+    PlaySoundSafe(m_playerDamageSound);
+}
+
+void Player::PlayDeathExplosionSounds()
+{
+    PlaySoundSafe(m_explosionSound1);
+    PlaySoundSafe(m_explosionSound2);
+}
+
+void Player::PlayRespawnSound()
+{
+    PlaySoundSafe(m_respawnSound);
+}
+
+void Player::PlayShieldImpactSound()
+{
+    PlaySoundSafe(m_shieldImpactSound);
+}
+
+void Player::PlayHealingStoneSounds()
+{
+    PlaySoundSafe(m_healingStoneSound);
+    PlaySoundSafe(m_healingShieldSound);
+    PlaySoundSafe(m_healthChargeSound);
 }
 
 
@@ -319,6 +575,7 @@ void Player::TakeDamage(float damageAmount)
     // Experimental visual feedback: brief red flash on every accepted hit.
     // Purely cosmetic — gameplay damage math above is unchanged.
     m_damageFlashTimer = DAMAGE_FLASH_DURATION;
+    PlayPlayerDamageSound();
 
     if (m_health <= 0.0f)
     {
@@ -329,6 +586,19 @@ void Player::TakeDamage(float damageAmount)
         m_velocity = { 0.0f, 0.0f };
         m_isThrustingForward = false;
         m_isAccelerating = false;
+
+        // Death audio: engine + critical loops stop, boost tail ends, and the
+        // two explosion layers fire together exactly once (TakeDamage
+        // early-returns while dead, so this branch can only run on the lethal hit).
+        StopEngineSound();
+        StopCriticalAudio();
+        if (m_boostAudioActive)
+        {
+            PlayBoostEndSound();
+            m_boostAudioActive = false;
+        }
+        PlayDeathExplosionSounds();
+        m_anyShieldWasActive = false; // no shield-end sting after death
 
         // Trigger the death explosion exactly once (TakeDamage early-returns
         // while dead, so this branch can only run on the lethal hit)
@@ -507,8 +777,12 @@ void Player::Respawn(const Camera2D& camera)
     m_shockwaveTimer = 0.0f;
     m_shockwaveAge = -1.0f;
 
-    // Arm the materialization sequence (shared with the initial spawn).
+    // Arm the materialization sequence (shared with the initial spawn),
+    // play the respawn sting once, and restart the engine bed.
     ArmRespawnFX();
+    PlayRespawnSound();
+    StopEngineSound();
+    StartEngineSound();
 
     // Weapon fire animation resets to idle frame
     m_weaponFiring = false;
@@ -536,6 +810,9 @@ void Player::Respawn(const Camera2D& camera)
     m_stoneShieldFade = 0.0f;
     m_boostShieldFade = 0.0f;
     m_dirShieldFade = 0.0f;
+    m_boostAudioActive = false;
+    m_anyShieldWasActive = false;
+    StopCriticalAudio();
 
     // Immediately face the current mouse world position
     const Vector2 mouseWorldPos = GetScreenToWorld2D(GetMousePosition(), camera);
@@ -588,6 +865,40 @@ void Player::Update(float dt, const Camera2D& camera)
     else
     {
         m_criticalFXTimer = 0.0f;
+    }
+
+    // Critical audio follows the exact same health condition as the visual
+    // FX clock: the paired alarm/heartbeat loops run only while critical.
+    if (IsCriticalHealth())
+    {
+        if (!m_criticalAudioActive)
+        {
+            StartCriticalAudio();
+        }
+        if (m_criticalAudioActive)
+        {
+            // Ride the same irregular alert level as DrawCriticalHealthFX:
+            // the warning pair swells on the visual beats and settles between
+            // them, scaling up as health approaches zero.
+            const float sev = CriticalIntensity();
+            const float warn = EmergencyPulse();
+            const float alert = std::min(1.0f,
+                0.15f + 0.55f * sev + warn * (0.30f + 0.45f * sev));
+            SetMusicVolume(m_alarmMusic,     0.65f * alert);
+            SetMusicVolume(m_heartbeatMusic, 0.55f * alert);
+            UpdateMusicStream(m_alarmMusic);
+            UpdateMusicStream(m_heartbeatMusic);
+        }
+    }
+    else if (m_criticalAudioActive)
+    {
+        StopCriticalAudio();
+    }
+
+    // Engine bed keeps streaming for the whole life of the ship.
+    if (m_enginePlaying)
+    {
+        UpdateMusicStream(m_engineMusic);
     }
 
     // Critical-health movement penalty: smoothly lerp toward a health-
@@ -854,6 +1165,7 @@ void Player::Update(float dt, const Camera2D& camera)
     {
         m_directionalShieldTimer = DIR_SHIELD_DURATION;
         m_directionalCooldown = DIR_SHIELD_COOLDOWN;
+        PlaySoundSafe(m_dirShieldSound); // E shield activation
     }
 
     if (m_isShooting)
@@ -899,6 +1211,33 @@ void Player::Update(float dt, const Camera2D& camera)
         m_burstBarrel = 0;    // Shooting off restarts the port sequence
         m_burstTimer = 0.0f;
     }
+
+    // Boost audio edges: start once on activation (Space or double-click),
+    // end once when energy runs out. Death handles its own cleanup in
+    // TakeDamage because Update returns early while dead.
+    if (m_isAccelerating && !m_boostAudioActive)
+    {
+        PlayBoostStartSounds();
+        m_boostAudioActive = true;
+    }
+    else if (!m_isAccelerating && m_boostAudioActive)
+    {
+        PlayBoostEndSound();
+        m_boostAudioActive = false;
+    }
+
+    // Shield-ending sting: fires once when the LAST active shield deactivates
+    // or expires — boost shield (accelerating), E directional shield, or the
+    // healing-stone shield. Overlapping shields suppress the sting until the
+    // final one ends, so it can only play on the active -> none transition.
+    const bool anyShieldActive = m_isAccelerating ||
+                                 m_directionalShieldTimer > 0.0f ||
+                                 m_stoneShieldTimer > 0.0f;
+    if (m_anyShieldWasActive && !anyShieldActive)
+    {
+        PlaySoundSafe(m_shieldsEndingSound);
+    }
+    m_anyShieldWasActive = anyShieldActive;
 
     UpdateFlameAnimation(dt);
     UpdateShieldAnimations(dt);
@@ -1192,6 +1531,7 @@ void Player::RequestShot(int barrelIndex)
     m_weaponFiring = true;
     m_weaponFrame = 0;
     m_weaponTimer = 0.0f;
+    PlayWeaponFireSound(); // one sound per firing event (rocket burst = one)
 }
 
 // ----------------------------------------------------------------------------
