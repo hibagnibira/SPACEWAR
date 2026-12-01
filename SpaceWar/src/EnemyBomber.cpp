@@ -46,10 +46,15 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, float worldWidth, float wo
 {
     if (dt <= 0.0f || IsDestroyed()) return;
 
-    const float minX = ENEMY3_BOUNDARY_MARGIN + radius;
-    const float minY = ENEMY3_BOUNDARY_MARGIN + radius;
-    const float maxX = worldWidth - ENEMY3_BOUNDARY_MARGIN - radius;
-    const float maxY = worldHeight - ENEMY3_BOUNDARY_MARGIN - radius;
+    // Infinite world: wander destinations are picked in a window around the
+    // PLAYER (not the ±huge world bounds, which would strand the Bomber
+    // billions of units away). Position clamps still use the symmetric
+    // worldWidth/worldHeight half-extents as a safety net.
+    const float wanderRange = 8000.0f;
+    const float minX = playerPos.x - wanderRange + ENEMY3_BOUNDARY_MARGIN + radius;
+    const float minY = playerPos.y - wanderRange + ENEMY3_BOUNDARY_MARGIN + radius;
+    const float maxX = playerPos.x + wanderRange - ENEMY3_BOUNDARY_MARGIN - radius;
+    const float maxY = playerPos.y + wanderRange - ENEMY3_BOUNDARY_MARGIN - radius;
 
     // Repick destination on arrival or if it somehow left the bounds
     const float toDestX = m_destination.x - position.x;
@@ -99,17 +104,17 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, float worldWidth, float wo
     }
 
     // --- Smooth boundary steering: bias direction inward near edges ---
-    if (position.x < ENEMY3_BOUNDARY_MARGIN)
+    if (position.x < -worldWidth + ENEMY3_BOUNDARY_MARGIN)
     {
-        dirX += ENEMY3_BOUNDARY_STEER * (ENEMY3_BOUNDARY_MARGIN - position.x) / ENEMY3_BOUNDARY_MARGIN;
+        dirX += ENEMY3_BOUNDARY_STEER * ((-worldWidth + ENEMY3_BOUNDARY_MARGIN) - position.x) / ENEMY3_BOUNDARY_MARGIN;
     }
     else if (position.x > worldWidth - ENEMY3_BOUNDARY_MARGIN)
     {
         dirX -= ENEMY3_BOUNDARY_STEER * (position.x - (worldWidth - ENEMY3_BOUNDARY_MARGIN)) / ENEMY3_BOUNDARY_MARGIN;
     }
-    if (position.y < ENEMY3_BOUNDARY_MARGIN)
+    if (position.y < -worldHeight + ENEMY3_BOUNDARY_MARGIN)
     {
-        dirY += ENEMY3_BOUNDARY_STEER * (ENEMY3_BOUNDARY_MARGIN - position.y) / ENEMY3_BOUNDARY_MARGIN;
+        dirY += ENEMY3_BOUNDARY_STEER * ((-worldHeight + ENEMY3_BOUNDARY_MARGIN) - position.y) / ENEMY3_BOUNDARY_MARGIN;
     }
     else if (position.y > worldHeight - ENEMY3_BOUNDARY_MARGIN)
     {
@@ -129,8 +134,8 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, float worldWidth, float wo
     position.y += dirY * ENEMY3_SPEED * dt;
 
     // --- Hard safety clamp inside world bounds (radius margin) ---
-    position.x = std::max(radius, std::min(position.x, worldWidth - radius));
-    position.y = std::max(radius, std::min(position.y, worldHeight - radius));
+    position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
+    position.y = std::max(-worldHeight + radius, std::min(position.y, worldHeight - radius));
 }
 
 void EnemyBomber::Draw() const

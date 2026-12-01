@@ -5,6 +5,7 @@
 // rendering, collision detection, and enemy spawning.
 
 #include "Game.h"
+#include "ChunkDecor.h"
 #include <cmath>
 #include <algorithm>
 
@@ -16,11 +17,14 @@ constexpr int   DEBUG_DAMAGE_KEY = KEY_F1;
 constexpr float DEBUG_DAMAGE_AMOUNT = 10.0f;
 
 // ----------------------------------------------------------------------------
-// Playable World Dimensions — enormous explorable space (10x linear scale).
-// Enemies, stones, bombs and decor all derive from m_worldWidth/Height.
+// Playable World — INFINITE. m_worldWidth/Height now describe only the
+// original "home region" (galaxy landmark + black-hole position); nothing
+// clamps to them. Entities that still take world bounds receive
+// WORLD_EXTENT as a symmetric half-extent so their edge logic never fires.
 // ----------------------------------------------------------------------------
 constexpr float WORLD_WIDTH  = 24000.0f;
 constexpr float WORLD_HEIGHT = 18000.0f;
+constexpr float WORLD_EXTENT = 1.0e9f;   // symmetric bound for legacy AI code
 
 // ----------------------------------------------------------------------------
 // Healing Stone Spawning (initial balancing values)
@@ -36,16 +40,17 @@ constexpr int   HEALING_STONE_MAX_SPAWN_ATTEMPTS  = 20;
 // ----------------------------------------------------------------------------
 // Asteroid Field (initial balancing values)
 // ----------------------------------------------------------------------------
-// The field is WORLD-WIDE, not screen-edge spawning: Init() seeds the whole
-// arena, and a slow trickle respawns replacements at random world positions
-// far from the player (unexplored space) whenever the population drops.
-constexpr int   ASTEROID_FIELD_TARGET = 500;      // maintained population
+// The field is LOCAL to the player now (infinite world): Init() seeds a
+// smaller population and the trickle respawns replacements in the
+// camera's expanded view, while distant rocks are culled by distance.
+// Counts preserve the original local density (~500 per 432M wu²).
+constexpr int   ASTEROID_FIELD_TARGET = 80;       // maintained population
 constexpr float ASTEROID_RESPAWN_INTERVAL = 0.35f;// s between refill attempts
 constexpr float ASTEROID_SPAWN_MAX_ATTEMPTS = 60; // placement tries per spawn
 constexpr float ASTEROID_MIN_SEPARATION_GAP = 40.0f; // px extra spacing beyond radii
 constexpr float ASTEROID_SPAWN_MIN_PLAYER_DIST = 1200.0f; // px — respawns stay far away
-constexpr float ASTEROID_WORLD_INSET = 60.0f;     // px inside world bounds
-constexpr float ASTEROID_CULL_MARGIN = 400.0f;    // px beyond world bounds -> remove
+constexpr float ASTEROID_SPAWN_VIEW_MARGIN = 1400.0f; // px beyond view edge to spawn
+constexpr float ASTEROID_CULL_DISTANCE   = 4500.0f; // px from camera -> remove
 constexpr int   ASTEROID_MAX_PAIR_BLASTS = 6;     // collision explosions per frame cap
 
 // Drift speeds (px/s) per size class — large rocks feel heavier/slower.
@@ -91,8 +96,21 @@ constexpr float TRANSPORT_DURATION    = 1.6f;  // full sequence, seconds
 constexpr float TRANSPORT_RELOCATE_AT = 0.80f; // elapsed time of peak cover
 constexpr int   TRANSPORT_MAX_ATTEMPTS = 40;   // destination validation tries
 constexpr float TRANSPORT_MIN_DIST     = 1200.0f; // min move distance, px
-constexpr float TRANSPORT_WORLD_INSET  = 260.0f;  // px inside world bounds
+constexpr float TRANSPORT_JUMP_MIN     = 2500.0f; // jump distance range, px
+constexpr float TRANSPORT_JUMP_MAX     = 8000.0f;
 constexpr float TRANSPORT_CLEARANCE    = 140.0f;  // px hazard keep-out radius
+
+// Galaxy keep-outs (infinite world): EVERY galaxy — pinned landmark or
+// procedurally generated — is a working portal, so gameplay entities and
+// teleport destinations must stay clear of its center.
+constexpr float GALAXY_ENTITY_CLEAR = 600.0f;  // spawn validators
+constexpr float GALAXY_DEST_CLEAR    = 900.0f;  // transport destinations
+
+// Starfield chunk decor (infinite world): tiny dots generated
+// deterministically per 1024wu chunk around the camera at draw time.
+constexpr float STAR_CHUNK_SIZE   = 1024.0f;
+constexpr int   STAR_CHUNK_SALT  = 77;
+constexpr float STAR_CHUNK_MARGIN = 400.0f;  // px beyond view edge
 
 // Black-hole relocation: the hole is the small dark core at the center of
 // the primary galaxy sprite, which SpaceBackground anchors at the world
@@ -215,29 +233,8 @@ Game::Game(int screenWidth, int screenHeight)
     , m_t1Kills(0)
     , m_t2Kills(0)
 {
-    // Deterministic starfield generation (stable across runs).
-    // Scaled up for the enlarged world; Draw() frustum-culls off-screen stars.
-    constexpr int STAR_COUNT = 8000;
-    m_stars.reserve(STAR_COUNT);
-
-    unsigned int seed = 1337u;
-    for (int i = 0; i < STAR_COUNT; ++i)
-    {
-        seed = seed * 1664525u + 1013904223u;
-        const float fx = static_cast<float>(seed >> 8) / 16777216.0f;
-
-        seed = seed * 1664525u + 1013904223u;
-        const float fy = static_cast<float>(seed >> 8) / 16777216.0f;
-
-        seed = seed * 1664525u + 1013904223u;
-        const float fr = static_cast<float>(seed >> 8) / 16777216.0f;
-
-        Star star;
-        star.position = { fx * m_worldWidth, fy * m_worldHeight };
-        star.radius = 0.5f + fr * 2.0f;
-        star.alpha = static_cast<unsigned char>(80 + (seed & 0x7Fu));
-        m_stars.push_back(star);
-    }
+    // Starfield is chunk-generated at draw time (infinite world) — no
+    // stored positions, nothing to seed here.
 }
 
 void Game::Init()
@@ -368,7 +365,7 @@ void Game::Update(float dt)
         if (m_enemy1Enabled && !m_testEnemy.IsDestroyed())
         {
             m_testEnemy.Update(dt, m_player.m_position, m_player.m_velocity, m_camera,
-                               m_worldWidth, m_worldHeight,
+                               WORLD_EXTENT, WORLD_EXTENT,
                                m_player.m_isAccelerating, m_player.m_isDead, enemyAvoids,
                                m_testEnemy2.position, m_enemy2Enabled && !m_testEnemy2.IsDestroyed());
 
@@ -399,7 +396,7 @@ void Game::Update(float dt)
         if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed())
         {
             m_testEnemy2.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
-                                m_worldWidth, m_worldHeight,
+                                WORLD_EXTENT, WORLD_EXTENT,
                                 m_player.m_isAccelerating, m_player.m_isDead, interAvoids,
                                 m_testEnemy.position, m_enemy1Enabled && !m_testEnemy.IsDestroyed());
 
@@ -442,7 +439,7 @@ void Game::Update(float dt)
 
     // 3i. Bomber: always-active slow wander — no camera/activation gating,
     // no chasing; it functions anywhere in the world, even off-screen.
-    m_bomber.Update(dt, m_player.m_position, m_worldWidth, m_worldHeight,
+    m_bomber.Update(dt, m_player.m_position, WORLD_EXTENT, WORLD_EXTENT,
                     m_player.m_isDead);
 
     // 3i2. Bomber attack: the Bomber flags a launch; Game computes a target
@@ -453,14 +450,14 @@ void Game::Update(float dt)
     {
         m_bomber.m_bombRequested = false;
 
-        // Visible world rectangle (same formula used for enemy confinement):
-        // camera.offset = half screen size; /zoom = visible half-extents.
+        // Visible world rectangle (infinite world: no bounds clamp —
+        // camera.offset = half screen size; /zoom = visible half-extents).
         const float halfViewW = m_camera.offset.x / m_camera.zoom;
         const float halfViewH = m_camera.offset.y / m_camera.zoom;
-        const float viewMinX = std::max(m_camera.target.x - halfViewW, 0.0f);
-        const float viewMaxX = std::min(m_camera.target.x + halfViewW, m_worldWidth);
-        const float viewMinY = std::max(m_camera.target.y - halfViewH, 0.0f);
-        const float viewMaxY = std::min(m_camera.target.y + halfViewH, m_worldHeight);
+        const float viewMinX = m_camera.target.x - halfViewW;
+        const float viewMaxX = m_camera.target.x + halfViewW;
+        const float viewMinY = m_camera.target.y - halfViewH;
+        const float viewMaxY = m_camera.target.y + halfViewH;
 
         // Target = player's position clamped into the visible area — the
         // player is normally at view center, so this is a safety clamp.
@@ -732,16 +729,15 @@ void Game::TrySpawnHealingStone()
 
 bool Game::TryFindStoneSpawnPos(Vector2& outPos) const
 {
-    // Visible world rectangle: camera.target is the smoothed view center,
-    // zoom scales the visible half-extents around it.
+    // Infinite world: spawn anywhere inside the camera's visible rect —
+    // no world-bounds intersection needed.
     const float halfViewW = (m_screenWidth * 0.5f) / m_camera.zoom;
     const float halfViewH = (m_screenHeight * 0.5f) / m_camera.zoom;
 
-    // Intersect the view rect with the playable world bounds
-    const float minX = std::max(m_camera.target.x - halfViewW, 0.0f);
-    const float maxX = std::min(m_camera.target.x + halfViewW, m_worldWidth);
-    const float minY = std::max(m_camera.target.y - halfViewH, 0.0f);
-    const float maxY = std::min(m_camera.target.y + halfViewH, m_worldHeight);
+    const float minX = m_camera.target.x - halfViewW;
+    const float maxX = m_camera.target.x + halfViewW;
+    const float minY = m_camera.target.y - halfViewH;
+    const float maxY = m_camera.target.y + halfViewH;
 
     if (maxX <= minX || maxY <= minY)
     {
@@ -763,6 +759,12 @@ bool Game::TryFindStoneSpawnPos(Vector2& outPos) const
         const float dy = y - m_player.m_position.y;
         if (dx * dx + dy * dy >= minDistSq)
         {
+            // Keep stones off galaxy centers — every galaxy is a portal.
+            float gx, gy;
+            if (GalaxyField::GalaxyCenterNear(x, y, GALAXY_ENTITY_CLEAR, gx, gy))
+            {
+                continue;
+            }
             outPos = { x, y };
             return true;
         }
@@ -838,24 +840,45 @@ void Game::Draw()
     // then fixed nebula/planet decor — all behind gameplay.
     m_background.Draw(m_camera);
 
-    // Starfield — frustum-culled: only stars inside the visible world
-    // rectangle are drawn (thousands exist across the enlarged world).
+    // Starfield — infinite world: tiny dots generated deterministically
+    // per 1024wu chunk around the camera (ChunkRand), so revisiting an
+    // area shows the identical stars with zero storage.
     {
         const float halfViewW = m_camera.offset.x / m_camera.zoom;
         const float halfViewH = m_camera.offset.y / m_camera.zoom;
-        const float viewMinX = m_camera.target.x - halfViewW;
-        const float viewMaxX = m_camera.target.x + halfViewW;
-        const float viewMinY = m_camera.target.y - halfViewH;
-        const float viewMaxY = m_camera.target.y + halfViewH;
+        const float cx = m_camera.target.x;
+        const float cy = m_camera.target.y;
+        const float reach = (halfViewW > halfViewH ? halfViewW : halfViewH)
+                            + STAR_CHUNK_MARGIN;
 
-        for (const Star& star : m_stars)
+        const int sx0 = static_cast<int>(std::floor((cx - reach) / STAR_CHUNK_SIZE));
+        const int sx1 = static_cast<int>(std::floor((cx + reach) / STAR_CHUNK_SIZE));
+        const int sy0 = static_cast<int>(std::floor((cy - reach) / STAR_CHUNK_SIZE));
+        const int sy1 = static_cast<int>(std::floor((cy + reach) / STAR_CHUNK_SIZE));
+
+        for (int gx = sx0; gx <= sx1; ++gx)
         {
-            if (star.position.x < viewMinX || star.position.x > viewMaxX ||
-                star.position.y < viewMinY || star.position.y > viewMaxY)
+            for (int gy = sy0; gy <= sy1; ++gy)
             {
-                continue;
+                uint64_t rng = ChunkRand::Hash(gx, gy, STAR_CHUNK_SALT);
+                // ~19-20 stars per chunk on average — restores the density
+                // of the old 8000-star field (1 per ~54k wu^2) that the
+                // infinite conversion initially made ~3.5x too sparse.
+                const int count = 14 + ChunkRand::Range(rng, 12);
+                for (int i = 0; i < count; ++i)
+                {
+                    const Vector2 pos = {
+                        static_cast<float>(gx) * STAR_CHUNK_SIZE +
+                            ChunkRand::Unit(rng) * STAR_CHUNK_SIZE,
+                        static_cast<float>(gy) * STAR_CHUNK_SIZE +
+                            ChunkRand::Unit(rng) * STAR_CHUNK_SIZE
+                    };
+                    const float radius = 0.5f + ChunkRand::Unit(rng) * 2.0f;
+                    const unsigned char alpha = static_cast<unsigned char>(
+                        80.0f + ChunkRand::Unit(rng) * 127.0f);
+                    DrawCircleV(pos, radius, Color{ 190, 215, 255, alpha });
+                }
             }
-            DrawCircleV(star.position, star.radius, Color{ 190, 215, 255, star.alpha });
         }
     }
 
@@ -1042,14 +1065,15 @@ void Game::Draw()
 bool Game::TryFindEnemySpawnPos(Vector2 viewCenter, const std::vector<Vector2>& avoidPos,
                                 Vector2& outPos) const
 {
-    // camera.offset = half the screen size; /zoom gives visible half-extents
+    // Infinite world: the spawn rect is the camera view itself — no
+    // world-edge clamping.
     const float halfViewW = m_camera.offset.x / m_camera.zoom;
     const float halfViewH = m_camera.offset.y / m_camera.zoom;
 
-    const float minX = std::max(viewCenter.x - halfViewW, ENEMY_SPAWN_VIEW_MARGIN);
-    const float maxX = std::min(viewCenter.x + halfViewW, m_worldWidth - ENEMY_SPAWN_VIEW_MARGIN);
-    const float minY = std::max(viewCenter.y - halfViewH, ENEMY_SPAWN_VIEW_MARGIN);
-    const float maxY = std::min(viewCenter.y + halfViewH, m_worldHeight - ENEMY_SPAWN_VIEW_MARGIN);
+    const float minX = viewCenter.x - halfViewW;
+    const float maxX = viewCenter.x + halfViewW;
+    const float minY = viewCenter.y - halfViewH;
+    const float maxY = viewCenter.y + halfViewH;
 
     if (maxX <= minX || maxY <= minY)
     {
@@ -1086,6 +1110,13 @@ bool Game::TryFindEnemySpawnPos(Vector2 viewCenter, const std::vector<Vector2>& 
             }
         }
         if (tooClose)
+        {
+            continue;
+        }
+
+        // Keep entities off galaxy centers — every galaxy is a portal.
+        float gx, gy;
+        if (GalaxyField::GalaxyCenterNear(x, y, GALAXY_ENTITY_CLEAR, gx, gy))
         {
             continue;
         }
@@ -1317,7 +1348,7 @@ void Game::UpdateEnemyProjectiles(float dt)
 {
     for (EnemyProjectile& proj : m_enemyProjectiles)
     {
-        proj.Update(dt, m_worldWidth, m_worldHeight);
+        proj.Update(dt, WORLD_EXTENT, WORLD_EXTENT);
     }
 
     // Player collision — skipped while dead or mid-warp; damage flows
@@ -1422,32 +1453,36 @@ void Game::UpdateEnemyRespawns(float dt)
 // Bomber (Type 3) Spawn & Respawn
 // ----------------------------------------------------------------------------
 
-// Finds a random spawn position ANYWHERE inside the world bounds (inset by
-// BOMBER_SPAWN_INSET), at least BOMBER_MIN_PLAYER_DIST from the player.
-// Unlike Types 1/2 there is no camera-view restriction — the Bomber is
-// meant to be discovered by exploration, not spawned on-screen.
+// Finds a random spawn position in a ring around the player — anywhere in
+// the infinite world within [BOMBER_MIN_PLAYER_DIST, +8000wu], any
+// direction. The Bomber is still meant to be discovered by exploration.
 bool Game::TryFindBomberSpawnPos(Vector2& outPos) const
 {
-    const float minX = BOMBER_SPAWN_INSET;
-    const float minY = BOMBER_SPAWN_INSET;
-    const float maxX = m_worldWidth - BOMBER_SPAWN_INSET;
-    const float maxY = m_worldHeight - BOMBER_SPAWN_INSET;
-
     const float minPlayerDistSq = BOMBER_MIN_PLAYER_DIST * BOMBER_MIN_PLAYER_DIST;
 
     for (int attempt = 0; attempt < BOMBER_SPAWN_MAX_ATTEMPTS; ++attempt)
     {
-        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
-        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float angle = static_cast<float>(GetRandomValue(0, 628)) / 100.0f;
+        const float dist = BOMBER_MIN_PLAYER_DIST +
+            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 8000.0f;
 
-        const float x = minX + rx * (maxX - minX);
-        const float y = minY + ry * (maxY - minY);
+        const Vector2 pos = {
+            m_player.m_position.x + std::cos(angle) * dist,
+            m_player.m_position.y + std::sin(angle) * dist
+        };
 
-        const float dx = x - m_player.m_position.x;
-        const float dy = y - m_player.m_position.y;
+        const float dx = pos.x - m_player.m_position.x;
+        const float dy = pos.y - m_player.m_position.y;
         if (dx * dx + dy * dy >= minPlayerDistSq)
         {
-            outPos = { x, y };
+            // Keep the Bomber off galaxy centers — every galaxy is a portal.
+            float gx, gy;
+            if (GalaxyField::GalaxyCenterNear(pos.x, pos.y,
+                                              GALAXY_ENTITY_CLEAR, gx, gy))
+            {
+                continue;
+            }
+            outPos = pos;
             return true;
         }
     }
@@ -1543,16 +1578,24 @@ void Game::SpawnAsteroid()
 
     const float minPlayerDistSq = ASTEROID_SPAWN_MIN_PLAYER_DIST * ASTEROID_SPAWN_MIN_PLAYER_DIST;
 
-    // Random position ANYWHERE in the world — the field is environmental,
-    // not tied to the camera. Rejected if too close to the player or if it
-    // would overlap an existing asteroid (keeps initial placement clean).
+    // Infinite world: spawn inside the camera's view expanded by
+    // ASTEROID_SPAWN_VIEW_MARGIN so fresh rocks appear at screen edges.
+    // Rejected if too close to the player or if it would overlap an
+    // existing asteroid (keeps initial placement clean).
+    const float halfViewW = m_camera.offset.x / m_camera.zoom;
+    const float halfViewH = m_camera.offset.y / m_camera.zoom;
+    const float viewMinX = m_camera.target.x - halfViewW - ASTEROID_SPAWN_VIEW_MARGIN;
+    const float viewMaxX = m_camera.target.x + halfViewW + ASTEROID_SPAWN_VIEW_MARGIN;
+    const float viewMinY = m_camera.target.y - halfViewH - ASTEROID_SPAWN_VIEW_MARGIN;
+    const float viewMaxY = m_camera.target.y + halfViewH + ASTEROID_SPAWN_VIEW_MARGIN;
+
     for (int attempt = 0; attempt < ASTEROID_SPAWN_MAX_ATTEMPTS; ++attempt)
     {
         const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
         const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
         const Vector2 pos = {
-            ASTEROID_WORLD_INSET + rx * (m_worldWidth - ASTEROID_WORLD_INSET * 2.0f),
-            ASTEROID_WORLD_INSET + ry * (m_worldHeight - ASTEROID_WORLD_INSET * 2.0f)
+            viewMinX + rx * (viewMaxX - viewMinX),
+            viewMinY + ry * (viewMaxY - viewMinY)
         };
 
         const float pdx = pos.x - m_player.m_position.x;
@@ -1581,6 +1624,16 @@ void Game::SpawnAsteroid()
         if (overlaps)
         {
             continue;
+        }
+
+        // Keep asteroids off galaxy centers — every galaxy is a portal.
+        {
+            float gx, gy;
+            if (GalaxyField::GalaxyCenterNear(pos.x, pos.y,
+                                              GALAXY_ENTITY_CLEAR, gx, gy))
+            {
+                continue;
+            }
         }
 
         // Random drift direction — field rocks wander the arena freely.
@@ -1614,16 +1667,16 @@ void Game::UpdateAsteroids(float dt)
         asteroid.Update(dt);
     }
 
-    // Cull only what truly left the arena: destroyed corpses and rocks
-    // beyond the world bounds. The field itself persists everywhere.
+    // Cull destroyed corpses and rocks that drifted too far from the
+    // camera — keeps the field local to the explored region and the
+    // population bounded during infinite travel.
+    const float cullDistSq = ASTEROID_CULL_DISTANCE * ASTEROID_CULL_DISTANCE;
     m_asteroids.erase(std::remove_if(m_asteroids.begin(), m_asteroids.end(),
         [&](const Asteroid& a)
         {
-            return a.IsDestroyed() ||
-                   a.position.x < -ASTEROID_CULL_MARGIN ||
-                   a.position.x > m_worldWidth + ASTEROID_CULL_MARGIN ||
-                   a.position.y < -ASTEROID_CULL_MARGIN ||
-                   a.position.y > m_worldHeight + ASTEROID_CULL_MARGIN;
+            const float cdx = a.position.x - m_camera.target.x;
+            const float cdy = a.position.y - m_camera.target.y;
+            return a.IsDestroyed() || (cdx * cdx + cdy * cdy > cullDistSq);
         }),
         m_asteroids.end());
 
@@ -1824,9 +1877,7 @@ void Game::SpawnMeteor()
     for (int attempt = 0; attempt < RAIN_MAX_SPAWN_ATTEMPTS; ++attempt)
     {
         const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
-        float x = viewMinX + rx * (viewMaxX - viewMinX);
-        if (x < 60.0f) x = 60.0f;
-        if (x > m_worldWidth - 60.0f) x = m_worldWidth - 60.0f;
+        const float x = viewMinX + rx * (viewMaxX - viewMinX);
 
         // Never drop a rock on the ship's head.
         if (std::fabs(x - m_player.m_position.x) < RAIN_MIN_PLAYER_X)
@@ -1968,11 +2019,16 @@ bool Game::TryFindTransportDestination(Vector2& outPos) const
 
     for (int attempt = 0; attempt < TRANSPORT_MAX_ATTEMPTS; ++attempt)
     {
-        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
-        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        // Infinite world: pick a random direction + jump distance from the
+        // current position (2.5k–8k world units). Rejection sampling then
+        // applies the same min-distance and hazard keep-outs as before.
+        const float angle = static_cast<float>(GetRandomValue(0, 628)) / 100.0f;
+        const float dist = TRANSPORT_JUMP_MIN +
+            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f *
+            (TRANSPORT_JUMP_MAX - TRANSPORT_JUMP_MIN);
         const Vector2 pos = {
-            TRANSPORT_WORLD_INSET + rx * (m_worldWidth - TRANSPORT_WORLD_INSET * 2.0f),
-            TRANSPORT_WORLD_INSET + ry * (m_worldHeight - TRANSPORT_WORLD_INSET * 2.0f)
+            m_player.m_position.x + std::cos(angle) * dist,
+            m_player.m_position.y + std::sin(angle) * dist
         };
 
         // Must be meaningfully far from the current position.
@@ -2031,6 +2087,17 @@ bool Game::TryFindTransportDestination(Vector2& outPos) const
         if (blocked)
         {
             continue;
+        }
+
+        // Keep-out: galaxy centers (pinned + generated) — landing on a
+        // black hole would instantly re-trigger transportation.
+        {
+            float gx, gy;
+            if (GalaxyField::GalaxyCenterNear(pos.x, pos.y,
+                                              GALAXY_DEST_CLEAR, gx, gy))
+            {
+                continue;
+            }
         }
 
         outPos = pos;
@@ -2117,14 +2184,16 @@ void Game::CheckBlackHoleContact(float dt)
         return;
     }
 
-    // The black hole is the dark core at the center of the primary galaxy
-    // sprite; SpaceBackground anchors that galaxy at the world center
-    // shifted 500wu up for testing (see galaxyPos1).
-    const Vector2 hole = { m_worldWidth * 0.5f, m_worldHeight * 0.5f - 500.0f };
-    const float reach = BLACK_HOLE_RADIUS + SHIP_COLLISION_RADIUS;
-    const float dx = m_player.m_position.x - hole.x;
-    const float dy = m_player.m_position.y - hole.y;
-    if (dx * dx + dy * dy >= reach * reach)
+    // EVERY galaxy is a portal: the two pinned landmarks plus all
+    // procedurally generated ones (GalaxyField — same deterministic source
+    // SpaceBackground renders from, so visuals and trigger never disagree).
+    // The trigger is the black-hole core at each galaxy's center; the
+    // surrounding spiral visuals do not activate it.
+    float holeX = 0.0f, holeY = 0.0f;
+    if (!GalaxyField::GalaxyCenterNear(m_player.m_position.x,
+                                     m_player.m_position.y,
+                                     BLACK_HOLE_RADIUS + SHIP_COLLISION_RADIUS,
+                                     holeX, holeY))
     {
         return;
     }

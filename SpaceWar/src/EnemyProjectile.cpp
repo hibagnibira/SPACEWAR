@@ -59,9 +59,10 @@ void EnemyProjectile::Update(float dt, float worldWidth, float worldHeight)
         }
     }
 
-    // Shots that leave the world are done — no point letting them fly forever
-    if (position.x < 0.0f || position.x > worldWidth ||
-        position.y < 0.0f || position.y > worldHeight)
+    // Shots that leave the (symmetric, effectively infinite) world are done —
+    // worldWidth/worldHeight are half-extents centered on the origin.
+    if (position.x < -worldWidth || position.x > worldWidth ||
+        position.y < -worldHeight || position.y > worldHeight)
     {
         lifetimeRemaining = 0.0f;
     }

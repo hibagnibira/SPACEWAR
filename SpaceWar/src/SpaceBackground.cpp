@@ -3,6 +3,7 @@
 // See SpaceBackground.h for the layer/parallax model.
 
 #include "SpaceBackground.h"
+#include "ChunkDecor.h"
 #include <cmath>
 #include <string>
 
@@ -58,6 +59,24 @@ namespace
     constexpr float METEOR_CHANCE_PAIR = 0.25f;  // odds a spawn is a pair
     constexpr float METEOR_TRAIL_MIN   = 0.10f;  // seconds of trail behind head
     constexpr float METEOR_TRAIL_MAX   = 0.18f;
+
+    // --- Infinite-world chunk decor ---
+    // Chunk edge length in world units. Each chunk independently rolls a
+    // deterministic decor set from ChunkRand::Hash(cx, cy, salt), so a
+    // revisited area always regenerates the identical sprites.
+    constexpr float CHUNK_DECOR_SIZE = 4096.0f;
+
+    // Decor kinds passed to DrawChunkDecor.
+    constexpr int CHUNK_FUMES    = 0;
+    constexpr int CHUNK_CLUSTERS = 1;
+    constexpr int CHUNK_PLANETS  = 2;
+    constexpr int CHUNK_SPARKLES = 3;
+
+    // Elements never spawn within this radius of the original world
+    // center — preserves the old "clear of the ship at spawn" rule.
+    constexpr float CHUNK_SPAWN_CLEAR_X = 12000.0f;
+    constexpr float CHUNK_SPAWN_CLEAR_Y =  9000.0f;
+    constexpr float CHUNK_SPAWN_CLEAR_R =   800.0f;
 }
 
 // ----------------------------------------------------------------------------
@@ -172,244 +191,23 @@ SpaceBackground::SpaceBackground(int screenWidth, int screenHeight,
         UnloadRenderTexture(rtBig);
     }
 
-    // --- Fumes / nebulae (background2) ---
-    // Scattered across the whole 24000x18000 world so every region has
-    // coverage — world-locked (parallax 1.0), no drift, positions rolled
-    // once here at init with a minimum separation so the distribution is
-    // even without clustering or an obvious grid.
-    const Vector2 worldCenter = { m_worldWidth * 0.5f, m_worldHeight * 0.5f };
-    std::vector<Vector2> fumePlaced;
-    fumePlaced.reserve(48);
-    const float fumeMinSpawnDist = 1200.0f;
-    const float fumeMinSeparation = 3000.0f;
+    // --- Fumes / nebulae, planets, sparkles, star clusters ---
+    // INFINITE WORLD: these decor kinds are no longer scattered once at
+    // init — they are generated deterministically per chunk around the
+    // camera every frame (see DrawChunkDecor). Only the two pinned
+    // galaxy landmarks below remain in m_decor permanently.
 
-    for (int n = 0; n < 48; ++n)
-    {
-        const float size = 1100.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 500.0f; // 1100-1600wu
-        const float alpha = 120.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 45.0f;  // 120-165
-        const float margin = size;
-
-        Vector2 pos = { 0.0f, 0.0f };
-        for (int tries = 0; tries < 128; ++tries)
-        {
-            pos = {
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldWidth  - margin * 2.0f),
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldHeight - margin * 2.0f)
-            };
-
-            const float dxS = pos.x - worldCenter.x;
-            const float dyS = pos.y - worldCenter.y;
-            if (dxS * dxS + dyS * dyS < fumeMinSpawnDist * fumeMinSpawnDist)
-            {
-                continue;
-            }
-
-            bool tooClose = false;
-            for (const Vector2& other : fumePlaced)
-            {
-                const float dx = pos.x - other.x;
-                const float dy = pos.y - other.y;
-                if (dx * dx + dy * dy < fumeMinSeparation * fumeMinSeparation)
-                {
-                    tooClose = true;
-                    break;
-                }
-            }
-            if (!tooClose)
-            {
-                break;
-            }
-        }
-        fumePlaced.push_back(pos);
-        m_decor.push_back({ &m_nebula, { 0.0f, 0.0f, 500.0f, 500.0f },
-                            pos, size, alpha, 1.0f,
-                            { 0.0f, 0.0f }, LAYER_FUMES });
-    }
-
-    // --- Distant galaxies (background5, whole 1254x1254 texture) ---
-    // Two instances sharing the same processed texture — identical size,
-    // blur, alpha, and world-locked parallax. Positions rolled once here
-    // at init. Galaxy 1 sits 800-1600wu from spawn (quick detour); galaxy 2
-    // is fully random, >=3000wu from spawn and >=9000wu from galaxy 1.
-    // Galaxy 1: TESTING — pinned to the world center shifted 500wu up
-    // (12000,9000 -> 12000,8500) so the black-hole relocation can be
-    // tested away from spawn. Restore worldCenter after testing.
-    const Vector2 galaxyPos1 = { worldCenter.x, worldCenter.y - 500.0f };
-
-    // Galaxy 2: fully random position — >=3000wu from spawn and >=9000wu
-    // from galaxy 1 so the two never cluster.
-    const auto rollGalaxyPos = [this](const Vector2& avoidA, float avoidDistA)
-    {
-        const Vector2 spawn = { m_worldWidth * 0.5f, m_worldHeight * 0.5f };
-        const float margin = 400.0f;   // half size (300) + padding
-        const float spanX = m_worldWidth  - margin * 2.0f;
-        const float spanY = m_worldHeight - margin * 2.0f;
-        const float minSpawnDist = 3000.0f;
-
-        Vector2 pos = { 0.0f, 0.0f };
-        for (int tries = 0; tries < 64; ++tries)
-        {
-            pos = {
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f * spanX,
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f * spanY
-            };
-            const float dxS = pos.x - spawn.x;
-            const float dyS = pos.y - spawn.y;
-            const float dxA = pos.x - avoidA.x;
-            const float dyA = pos.y - avoidA.y;
-            const bool farFromSpawn =
-                dxS * dxS + dyS * dyS >= minSpawnDist * minSpawnDist;
-            const bool farFromA =
-                dxA * dxA + dyA * dyA >= avoidDistA * avoidDistA;
-            if (farFromSpawn && farFromA)
-            {
-                break; // all constraints satisfied — accept
-            }
-        }
-        return pos;
-    };
-
-    const Vector2 galaxyPos2 = rollGalaxyPos(galaxyPos1, 9000.0f);
-
+    // --- Distant galaxy (background5, whole 1254x1254 texture) ---
+    // ONE permanent pinned landmark sharing the processed texture — the
+    // position is the GalaxyField::PIN constant so Game's portal logic and
+    // the procedural generator's exclusion zone can never disagree.
+    // (The former world-center pin was a black-hole TEST placement and has
+    // been removed; procedural galaxies now populate the whole world.)
     const Rectangle GALAXY_SRC = { 0.0f, 0.0f, 1254.0f, 1254.0f };
-    m_decor.push_back({ &m_galaxy, GALAXY_SRC, galaxyPos1,
+    m_decor.push_back({ &m_galaxy, GALAXY_SRC,
+                        { GalaxyField::PIN_X, GalaxyField::PIN_Y },
                         600.0f, 245.0f, 1.0f, { 0.0f, 0.0f }, LAYER_GALAXY });
-    m_decor.push_back({ &m_galaxy, GALAXY_SRC, galaxyPos2,
-                        600.0f, 245.0f, 1.0f, { 0.0f, 0.0f }, LAYER_GALAXY });
 
-    // --- Background 4 coverage (atlas sprites, world-locked) ---
-    // Scattered across the whole 24000x18000 world — positions rolled once
-    // here at init with a minimum separation so coverage is even without
-    // an obvious grid or cluster. Planets are world-locked (1.0); the
-    // small sparkles sit at mid parallax. All inside world bounds, all on
-    // the LAYER_BG4 pass (drawn over the star layer, under gameplay).
-    std::vector<Vector2> bg4Placed;
-    bg4Placed.reserve(192);
-    const Vector2 bg4Spawn = { m_worldWidth * 0.5f, m_worldHeight * 0.5f };
-    const float bg4MinSpawnDist = 800.0f;  // never on top of the ship
-    const float bg4MinSeparation = 1400.0f;
-
-    const auto scatterBg4 = [&](const Rectangle& src, float size, float alpha,
-                                float parallax)
-    {
-        Vector2 pos = { 0.0f, 0.0f };
-        for (int tries = 0; tries < 128; ++tries)
-        {
-            pos = {
-                size + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldWidth  - size * 2.0f),
-                size + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldHeight - size * 2.0f)
-            };
-
-            const float dxS = pos.x - bg4Spawn.x;
-            const float dyS = pos.y - bg4Spawn.y;
-            if (dxS * dxS + dyS * dyS < bg4MinSpawnDist * bg4MinSpawnDist)
-            {
-                continue;
-            }
-
-            bool tooClose = false;
-            for (const Vector2& other : bg4Placed)
-            {
-                const float dx = pos.x - other.x;
-                const float dy = pos.y - other.y;
-                if (dx * dx + dy * dy < bg4MinSeparation * bg4MinSeparation)
-                {
-                    tooClose = true;
-                    break;
-                }
-            }
-            if (!tooClose)
-            {
-                break;
-            }
-        }
-        bg4Placed.push_back(pos);
-        m_decor.push_back({ &m_planetSheet, src, pos, size, alpha, parallax,
-                            { 0.0f, 0.0f }, LAYER_BG4 });
-    };
-
-    // 80 planet sprites — random variant (A-D), varied size/alpha.
-    for (int n = 0; n < 80; ++n)
-    {
-        const Rectangle srcs[4] = { SRC_PLANET_A, SRC_PLANET_B,
-                                    SRC_PLANET_C, SRC_PLANET_D };
-        const Rectangle& src = srcs[GetRandomValue(0, 3)];
-        const float size = 260.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 300.0f; // 260-560wu
-        const float alpha = 205.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 30.0f;
-        scatterBg4(src, size, alpha, 1.0f);
-    }
-
-    // 100 sparkles — small decorative stars at mid parallax.
-    for (int n = 0; n < 100; ++n)
-    {
-        const float size = 60.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 35.0f;
-        scatterBg4(SRC_SPARKLE, size, 255.0f, PARALLAX_SPARKLE);
-    }
-
-    // --- Background 3 star clusters ---
-    // The tiled star layer already covers the whole view; these add
-    // scattered whole-sprite placements (each shows the sheet's star
-    // cluster) at varied world positions — world-locked, generated once.
-    std::vector<Vector2> starPlaced;
-    starPlaced.reserve(80);
-    const float starMinSeparation = 2600.0f;
-
-    for (int n = 0; n < 80; ++n)
-    {
-        const float size = 400.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 400.0f; // 400-800wu
-        const float alpha = 200.0f +
-            static_cast<float>(GetRandomValue(0, 1000)) / 1000.0f * 55.0f;  // 200-255
-        const float margin = size * 0.5f;
-
-        Vector2 pos = { 0.0f, 0.0f };
-        for (int tries = 0; tries < 128; ++tries)
-        {
-            pos = {
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldWidth  - margin * 2.0f),
-                margin + static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f
-                        * (m_worldHeight - margin * 2.0f)
-            };
-
-            const float dxS = pos.x - bg4Spawn.x;
-            const float dyS = pos.y - bg4Spawn.y;
-            if (dxS * dxS + dyS * dyS < bg4MinSpawnDist * bg4MinSpawnDist)
-            {
-                continue;
-            }
-
-            bool tooClose = false;
-            for (const Vector2& other : starPlaced)
-            {
-                const float dx = pos.x - other.x;
-                const float dy = pos.y - other.y;
-                if (dx * dx + dy * dy < starMinSeparation * starMinSeparation)
-                {
-                    tooClose = true;
-                    break;
-                }
-            }
-            if (!tooClose)
-            {
-                break;
-            }
-        }
-        starPlaced.push_back(pos);
-        m_decor.push_back({ &m_starLayer,
-                            { 0.0f, 0.0f, 500.0f, 500.0f },
-                            pos, size, alpha, 1.0f,
-                            { 0.0f, 0.0f }, LAYER_BG3 });
-    }
 }
 
 SpaceBackground::~SpaceBackground()
@@ -620,11 +418,13 @@ void SpaceBackground::Draw(const Camera2D& camera) const
     DrawTiledLayer(m_atmosphere, TILE_ATMOSPHERE, PARALLAX_ATMOSPHERE,
                    DRIFT_ATMOSPHERE, camera);
 
-    // 2. Background 2: fumes/nebula elements over the universe.
-    DrawDecorLayer(camera, LAYER_FUMES);
+    // 2. Background 2: fumes/nebulae — chunk-generated around the camera.
+    DrawChunkDecor(camera, CHUNK_FUMES);
 
-    // 3. Background 5: galaxies over the fumes.
+    // 3. Background 5: the two pinned galaxy landmarks (m_decor) plus
+    //    every procedural galaxy in the explored chunks (same layer).
     DrawDecorLayer(camera, LAYER_GALAXY);
+    DrawChunkGalaxies(camera);
 
     // 4. Background 3: ONE tiled star layer at far parallax — slow ambient
     //    drift keeps the depth motion. (A second same-texture layer was
@@ -632,11 +432,12 @@ void SpaceBackground::Draw(const Camera2D& camera) const
     //    produced ghosted stars.)
     DrawTiledLayer(m_starLayer, TILE_STARS, 0.08f, DRIFT_STARS, camera);
 
-    // 4b. Background 3 continued: scattered star-cluster sprites.
-    DrawDecorLayer(camera, LAYER_BG3);
+    // 4b. Background 3 continued: scattered star-cluster sprites (chunks).
+    DrawChunkDecor(camera, CHUNK_CLUSTERS);
 
-    // 5. Background 4: planets/sparkles over the starfield.
-    DrawDecorLayer(camera, LAYER_BG4);
+    // 5. Background 4: planets then sparkles over the starfield (chunks).
+    DrawChunkDecor(camera, CHUNK_PLANETS);
+    DrawChunkDecor(camera, CHUNK_SPARKLES);
 
     // 6. Shooting stars: bright head + fading diagonal trail, drawn at
     //    the meteor parallax layer (mid-depth, behind all gameplay).
@@ -719,4 +520,173 @@ void SpaceBackground::DrawGalaxyTravel(float cover) const
     DrawTexturePro(m_galaxy, src, dest,
                    { dw * 0.5f, dh * 0.5f },
                    cover * 140.0f, Color{ 255, 255, 255, alpha });
+}
+
+// ----------------------------------------------------------------------------
+// DrawChunkDecor
+// Infinite-world decor: for the requested kind, walks every chunk that
+// intersects the camera view (in that kind's anchor/parallax space) and
+// draws the deterministically generated sprites. Counts and ranges match
+// the densities the old one-time scatter used, scaled per 4096wu chunk.
+// Elements are drawn immediately — nothing is stored, so there is no
+// cleanup and no memory growth during exploration.
+// ----------------------------------------------------------------------------
+void SpaceBackground::DrawChunkDecor(const Camera2D& camera, int kind) const
+{
+    // Per-kind sprite parameters (same ranges as the old scatter).
+    const Texture2D* tex = nullptr;
+    Rectangle  srcs[4];
+    int        srcCount = 1;
+    float      sizeMin = 0.0f, sizeMax = 0.0f;
+    float      alphaMin = 0.0f, alphaMax = 0.0f;
+    float      parallax = 1.0f;
+    int        countMin = 0, countMax = 0;   // inclusive roll range
+    uint64_t   salt = 0;
+
+    switch (kind)
+    {
+        case CHUNK_FUMES:
+            tex = &m_nebula;
+            srcs[0] = { 0.0f, 0.0f, 500.0f, 500.0f };
+            sizeMin = 1100.0f; sizeMax = 1600.0f;
+            alphaMin = 120.0f; alphaMax = 165.0f;
+            countMin = 1; countMax = 2; salt = 11;
+            break;
+        case CHUNK_CLUSTERS:
+            tex = &m_starLayer;
+            srcs[0] = { 0.0f, 0.0f, 500.0f, 500.0f };
+            sizeMin = 400.0f; sizeMax = 800.0f;
+            alphaMin = 200.0f; alphaMax = 255.0f;
+            countMin = 3; countMax = 3; salt = 22;
+            break;
+        case CHUNK_PLANETS:
+            tex = &m_planetSheet;
+            srcs[0] = SRC_PLANET_A; srcs[1] = SRC_PLANET_B;
+            srcs[2] = SRC_PLANET_C; srcs[3] = SRC_PLANET_D;
+            srcCount = 4;
+            sizeMin = 260.0f; sizeMax = 560.0f;
+            alphaMin = 205.0f; alphaMax = 235.0f;
+            countMin = 3; countMax = 3; salt = 33;
+            break;
+        case CHUNK_SPARKLES:
+            tex = &m_planetSheet;
+            srcs[0] = SRC_SPARKLE;
+            sizeMin = 60.0f; sizeMax = 95.0f;
+            alphaMin = 255.0f; alphaMax = 255.0f;
+            parallax = PARALLAX_SPARKLE;
+            countMin = 3; countMax = 4; salt = 44;
+            break;
+        default:
+            return;
+    }
+
+    if (tex == nullptr || tex->id == 0)
+    {
+        return;
+    }
+
+    // Visible region in ANCHOR space: a decor element at anchor pos draws
+    // at pos + target*(1-parallax), so the anchors that land on screen are
+    // centered on target*parallax. Margin covers the largest sprite plus
+    // a buffer so nothing pops in at the screen edge.
+    const float halfViewW = (m_screenWidth * 0.5f) / camera.zoom;
+    const float halfViewH = (m_screenHeight * 0.5f) / camera.zoom;
+    const float margin = halfViewW > halfViewH ? halfViewW : halfViewH;
+    const float centerX = camera.target.x * parallax;
+    const float centerY = camera.target.y * parallax;
+    const float reach = margin + 2200.0f; // > largest decor radius (800)
+
+    const int cx0 = static_cast<int>(std::floor((centerX - reach) / CHUNK_DECOR_SIZE));
+    const int cx1 = static_cast<int>(std::floor((centerX + reach) / CHUNK_DECOR_SIZE));
+    const int cy0 = static_cast<int>(std::floor((centerY - reach) / CHUNK_DECOR_SIZE));
+    const int cy1 = static_cast<int>(std::floor((centerY + reach) / CHUNK_DECOR_SIZE));
+
+    const float drawOffX = camera.target.x * (1.0f - parallax);
+    const float drawOffY = camera.target.y * (1.0f - parallax);
+
+    for (int cx = cx0; cx <= cx1; ++cx)
+    {
+        for (int cy = cy0; cy <= cy1; ++cy)
+        {
+            uint64_t rng = ChunkRand::Hash(cx, cy, salt);
+            const int count = countMin + ChunkRand::Range(rng, countMax - countMin + 1);
+
+            for (int i = 0; i < count; ++i)
+            {
+                const float ax = static_cast<float>(cx) * CHUNK_DECOR_SIZE +
+                                 ChunkRand::Unit(rng) * CHUNK_DECOR_SIZE;
+                const float ay = static_cast<float>(cy) * CHUNK_DECOR_SIZE +
+                                 ChunkRand::Unit(rng) * CHUNK_DECOR_SIZE;
+
+                // Keep the spawn area clear, same as the old scatter did.
+                const float scx = ax - CHUNK_SPAWN_CLEAR_X;
+                const float scy = ay - CHUNK_SPAWN_CLEAR_Y;
+                if (scx * scx + scy * scy < CHUNK_SPAWN_CLEAR_R * CHUNK_SPAWN_CLEAR_R)
+                {
+                    continue;
+                }
+
+                const Rectangle& src = srcs[ChunkRand::Range(rng, srcCount)];
+                const float size = sizeMin + ChunkRand::Unit(rng) * (sizeMax - sizeMin);
+                const float alpha = alphaMin + ChunkRand::Unit(rng) * (alphaMax - alphaMin);
+                const Color tint = { 255, 255, 255, static_cast<unsigned char>(alpha) };
+
+                const float dx = ax + drawOffX - size * 0.5f;
+                const float dy = ay + drawOffY - size * 0.5f;
+                DrawTexturePro(*tex, src,
+                               { dx, dy, size, size },
+                               { 0.0f, 0.0f }, 0.0f, tint);
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawChunkGalaxies
+// Procedural galaxies: walks every GalaxyField cell intersecting the
+// camera view (parallax 1.0 -> world space) and draws the deterministic
+// galaxy sprite where one exists. Identical sprite/size/alpha/parallax as
+// the two pinned landmarks; nothing is stored between frames.
+// ----------------------------------------------------------------------------
+void SpaceBackground::DrawChunkGalaxies(const Camera2D& camera) const
+{
+    if (m_galaxy.id == 0)
+    {
+        return;
+    }
+
+    constexpr float GALAXY_WORLD_SIZE = 600.0f;
+    constexpr unsigned char GALAXY_ALPHA = 245;
+    const Rectangle src = { 0.0f, 0.0f, 1254.0f, 1254.0f };
+    const Color tint = { 255, 255, 255, GALAXY_ALPHA };
+
+    // Galaxy centers are world-locked (parallax 1.0): visible cells are
+    // those overlapping the camera view expanded by the sprite radius
+    // plus a small pop-in margin.
+    const float halfViewW = (m_screenWidth * 0.5f) / camera.zoom;
+    const float halfViewH = (m_screenHeight * 0.5f) / camera.zoom;
+    const float reach = (halfViewW > halfViewH ? halfViewW : halfViewH)
+                        + GALAXY_WORLD_SIZE * 0.5f + 200.0f;
+
+    const int64_t cx0 = GalaxyField::CellIndex(camera.target.x - reach);
+    const int64_t cx1 = GalaxyField::CellIndex(camera.target.x + reach);
+    const int64_t cy0 = GalaxyField::CellIndex(camera.target.y - reach);
+    const int64_t cy1 = GalaxyField::CellIndex(camera.target.y + reach);
+
+    for (int64_t cx = cx0; cx <= cx1; ++cx)
+    {
+        for (int64_t cy = cy0; cy <= cy1; ++cy)
+        {
+            float gx, gy;
+            if (!GalaxyField::TryGetGalaxy(cx, cy, gx, gy))
+            {
+                continue;
+            }
+            DrawTexturePro(m_galaxy, src,
+                           { gx - GALAXY_WORLD_SIZE * 0.5f,
+                             gy - GALAXY_WORLD_SIZE * 0.5f,
+                             GALAXY_WORLD_SIZE, GALAXY_WORLD_SIZE },
+                           { 0.0f, 0.0f }, 0.0f, tint);
+        }
+    }
 }

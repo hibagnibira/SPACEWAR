@@ -93,6 +93,18 @@ private:
     // Draws all decor elements belonging to one layer pass, in order.
     void DrawDecorLayer(const Camera2D& camera, int layer) const;
 
+    // INFINITE WORLD: generates and draws one decor kind for every chunk
+    // intersecting the camera view. Deterministic per chunk (ChunkRand),
+    // so revisiting regenerates identical sprites with zero storage.
+    // kind selects the sprite set: 0=fumes, 1=star clusters, 2=planets,
+    // 3=sparkles (mid-parallax).
+    void DrawChunkDecor(const Camera2D& camera, int kind) const;
+
+    // INFINITE WORLD: draws every procedural galaxy (GalaxyField cells)
+    // intersecting the camera view — same sprite/size/parallax as the two
+    // pinned landmarks. Deterministic, nothing stored.
+    void DrawChunkGalaxies(const Camera2D& camera) const;
+
 public:
     SpaceBackground(int screenWidth, int screenHeight,
                     float worldWidth, float worldHeight);

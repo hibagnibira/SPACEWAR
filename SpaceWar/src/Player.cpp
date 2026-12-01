@@ -1061,36 +1061,10 @@ void Player::Update(float dt, const Camera2D& camera)
     }
 
     // ------------------------------------------------------------------------
-    // 5. World Boundary Enforcement
+    // 5. World Boundary Enforcement — REMOVED (infinite world).
+    //    The ship travels freely in all directions; no position clamp.
     // ------------------------------------------------------------------------
-    const Vector2 preClampPosition = m_position;
-
-    if (m_position.x < SHIP_COLLISION_RADIUS)
-    {
-        m_position.x = SHIP_COLLISION_RADIUS;
-        m_velocity.x = 0.0f;
-    }
-    else if (m_position.x > (m_worldWidth - SHIP_COLLISION_RADIUS))
-    {
-        m_position.x = m_worldWidth - SHIP_COLLISION_RADIUS;
-        m_velocity.x = 0.0f;
-    }
-
-    if (m_position.y < SHIP_COLLISION_RADIUS)
-    {
-        m_position.y = SHIP_COLLISION_RADIUS;
-        m_velocity.y = 0.0f;
-    }
-    else if (m_position.y > (m_worldHeight - SHIP_COLLISION_RADIUS))
-    {
-        m_position.y = m_worldHeight - SHIP_COLLISION_RADIUS;
-        m_velocity.y = 0.0f;
-    }
-
-    // True only when the clamp actually stopped this frame's movement,
-    // i.e. the ship is pressing into a wall (not merely sliding along it)
-    m_isAgainstBoundary = (m_position.x != preClampPosition.x ||
-                           m_position.y != preClampPosition.y);
+    m_isAgainstBoundary = false; // no walls exist — never pinned
 
     // ------------------------------------------------------------------------
     // 6. Mouse Click Handling (single = shooting, double = acceleration)

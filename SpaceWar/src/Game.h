@@ -86,14 +86,8 @@ private:
     void AddCameraShake(float intensity);
     SpaceBackground m_background; // Hybrid infinite backdrop (textures + decor)
 
-    // Starfield decoration scattered across the world
-    struct Star
-    {
-        Vector2 position;
-        float   radius;
-        unsigned char alpha;
-    };
-    std::vector<Star> m_stars;
+    // Starfield decoration: generated deterministically per chunk around
+    // the camera at draw time (infinite world — nothing is stored).
     std::vector<Bullet> m_bullets; // Active player projectiles
     std::vector<EnemyProjectile> m_enemyProjectiles; // Active enemy shots
     std::vector<Bomb> m_bombs; // Bomber-launched bombs (independent of Bomber)

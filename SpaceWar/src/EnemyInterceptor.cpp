@@ -163,11 +163,18 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
         // attractor -> no wall-corner shaking); too close -> ease away.
         // Hysteresis prevents threshold flutter; boundary steering and
         // separation still apply while holding.
+        // Infinite world: worldWidth/worldHeight are symmetric half-extents
+        // centered on the origin, so legal space is [-extent, +extent].
+        const float boundMinX = -worldWidth;
+        const float boundMaxX =  worldWidth;
+        const float boundMinY = -worldHeight;
+        const float boundMaxY =  worldHeight;
+
         const bool playerNearEdge =
-            playerPos.x < ENEMY2_CORNER_MARGIN ||
-            playerPos.x > worldWidth - ENEMY2_CORNER_MARGIN ||
-            playerPos.y < ENEMY2_CORNER_MARGIN ||
-            playerPos.y > worldHeight - ENEMY2_CORNER_MARGIN;
+            playerPos.x < boundMinX + ENEMY2_CORNER_MARGIN ||
+            playerPos.x > boundMaxX - ENEMY2_CORNER_MARGIN ||
+            playerPos.y < boundMinY + ENEMY2_CORNER_MARGIN ||
+            playerPos.y > boundMaxY - ENEMY2_CORNER_MARGIN;
         if (playerNearEdge)
         {
             const float rdx = position.x - playerPos.x;
@@ -217,10 +224,14 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     else
     {
         // Wander: whole world normally; camera view while player is dead
-        float minX = ENEMY2_BOUNDARY_MARGIN + radius;
-        float minY = ENEMY2_BOUNDARY_MARGIN + radius;
-        float maxX = worldWidth - ENEMY2_BOUNDARY_MARGIN - radius;
-        float maxY = worldHeight - ENEMY2_BOUNDARY_MARGIN - radius;
+        const float boundMinX = -worldWidth;
+        const float boundMaxX =  worldWidth;
+        const float boundMinY = -worldHeight;
+        const float boundMaxY =  worldHeight;
+        float minX = boundMinX + ENEMY2_BOUNDARY_MARGIN + radius;
+        float minY = boundMinY + ENEMY2_BOUNDARY_MARGIN + radius;
+        float maxX = boundMaxX - ENEMY2_BOUNDARY_MARGIN - radius;
+        float maxY = boundMaxY - ENEMY2_BOUNDARY_MARGIN - radius;
 
         if (playerDead)
         {
@@ -232,8 +243,8 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             minY = std::max(minY, camera.target.y - halfViewH);
             maxY = std::min(maxY, camera.target.y + halfViewH);
 
-            if (maxX <= minX) { minX = ENEMY2_BOUNDARY_MARGIN + radius; maxX = worldWidth - ENEMY2_BOUNDARY_MARGIN - radius; }
-            if (maxY <= minY) { minY = ENEMY2_BOUNDARY_MARGIN + radius; maxY = worldHeight - ENEMY2_BOUNDARY_MARGIN - radius; }
+            if (maxX <= minX) { minX = boundMinX + ENEMY2_BOUNDARY_MARGIN + radius; maxX = boundMaxX - ENEMY2_BOUNDARY_MARGIN - radius; }
+            if (maxY <= minY) { minY = boundMinY + ENEMY2_BOUNDARY_MARGIN + radius; maxY = boundMaxY - ENEMY2_BOUNDARY_MARGIN - radius; }
         }
 
         const float toDestX = m_destination.x - position.x;
@@ -253,8 +264,8 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     // (radius inset). Intercept, hold-ring, and avoid-contact targets can
     // otherwise land beyond a wall, making steering fight the hard clamp
     // every frame (visible jitter near boundaries). ---
-    target.x = std::max(radius, std::min(target.x, worldWidth - radius));
-    target.y = std::max(radius, std::min(target.y, worldHeight - radius));
+    target.x = std::max(-worldWidth + radius, std::min(target.x, worldWidth - radius));
+    target.y = std::max(-worldHeight + radius, std::min(target.y, worldHeight - radius));
 
     // --- Direction toward target (normalized) ---
     float dirX = target.x - position.x;
@@ -270,17 +281,17 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     }
 
     // --- Smooth boundary steering: bias direction inward near edges ---
-    if (position.x < ENEMY2_BOUNDARY_MARGIN)
+    if (position.x < -worldWidth + ENEMY2_BOUNDARY_MARGIN)
     {
-        dirX += ENEMY2_BOUNDARY_STEER * (ENEMY2_BOUNDARY_MARGIN - position.x) / ENEMY2_BOUNDARY_MARGIN;
+        dirX += ENEMY2_BOUNDARY_STEER * ((-worldWidth + ENEMY2_BOUNDARY_MARGIN) - position.x) / ENEMY2_BOUNDARY_MARGIN;
     }
     else if (position.x > worldWidth - ENEMY2_BOUNDARY_MARGIN)
     {
         dirX -= ENEMY2_BOUNDARY_STEER * (position.x - (worldWidth - ENEMY2_BOUNDARY_MARGIN)) / ENEMY2_BOUNDARY_MARGIN;
     }
-    if (position.y < ENEMY2_BOUNDARY_MARGIN)
+    if (position.y < -worldHeight + ENEMY2_BOUNDARY_MARGIN)
     {
-        dirY += ENEMY2_BOUNDARY_STEER * (ENEMY2_BOUNDARY_MARGIN - position.y) / ENEMY2_BOUNDARY_MARGIN;
+        dirY += ENEMY2_BOUNDARY_STEER * ((-worldHeight + ENEMY2_BOUNDARY_MARGIN) - position.y) / ENEMY2_BOUNDARY_MARGIN;
     }
     else if (position.y > worldHeight - ENEMY2_BOUNDARY_MARGIN)
     {
@@ -319,8 +330,8 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     position.y += dirY * currentSpeed * dt;
 
     // --- Hard safety clamp inside world bounds ---
-    position.x = std::max(radius, std::min(position.x, worldWidth - radius));
-    position.y = std::max(radius, std::min(position.y, worldHeight - radius));
+    position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
+    position.y = std::max(-worldHeight + radius, std::min(position.y, worldHeight - radius));
 
     // --- Smooth separation resolution: dt-capped positional trim instead
     // of an instant snap (which caused wall-side oscillation). ---
@@ -336,8 +347,8 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             const float step = std::min(deficit, ENEMY2_SEPARATION_RESOLVE_SPEED * dt);
             position.x += (sdx / sdist) * step;
             position.y += (sdy / sdist) * step;
-            position.x = std::max(radius, std::min(position.x, worldWidth - radius));
-            position.y = std::max(radius, std::min(position.y, worldHeight - radius));
+            position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
+            position.y = std::max(-worldHeight + radius, std::min(position.y, worldHeight - radius));
         }
     }
 }
