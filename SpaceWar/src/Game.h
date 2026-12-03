@@ -45,6 +45,8 @@
 #include "EnemyProjectile.h"
 #include "EnemyBomber.h"
 #include "Bomb.h"
+#include "ProjectileSkin.h"
+#include "ProjectileImpact.h"
 #include "SpaceBackground.h"
 
 enum class GameState
@@ -90,7 +92,39 @@ private:
     // the camera at draw time (infinite world — nothing is stored).
     std::vector<Bullet> m_bullets; // Active player projectiles
     std::vector<EnemyProjectile> m_enemyProjectiles; // Active enemy shots
+    std::vector<ProjectileImpact> m_projImpacts;     // One-shot hit bursts
     std::vector<Bomb> m_bombs; // Bomber-launched bombs (independent of Bomber)
+
+    // Delayed enemy shots (Torpedo Ship's two-shot sequence): a fired shot
+    // whose second projectile is queued for a short delay. `form` mirrors
+    // the shooter's visual variant so a form toggle can cancel its queue.
+    struct PendingEnemyShot
+    {
+        Vector2 spawnPos;
+        Vector2 velocity;
+        Color   color;
+        float   damage;
+        const ProjectileSkin* skin;
+        const ProjectileSkin* impactSkin;
+        float   timer;
+        int     form;
+    };
+    std::vector<PendingEnemyShot> m_pendingShots;
+
+    // Enemy projectile/impact sprite strips — loaded once, shared by all shots.
+    ProjectileSkin m_projSkinType1;   // Type 1 flight (Ansimuz Charged strip)
+    ProjectileSkin m_projSkinType2;   // Type 2 flight (Ansimuz Crossed strip)
+    ProjectileSkin m_impactSkinType1; // Type 1 hit burst (Ansimuz Hits-2 strip)
+    ProjectileSkin m_impactSkinType2; // Type 2 hit burst (Ansimuz hits-4 strip)
+    ProjectileSkin m_projSkinFrigate;   // Frigate flight (Ansimuz Pulse strip)
+    ProjectileSkin m_impactSkinFrigate; // Frigate hit burst (Ansimuz hits-1 strip)
+    ProjectileSkin m_projSkinTorpedo;   // Torpedo flight (Ansimuz spark strip)
+    ProjectileSkin m_impactSkinTorpedo; // Torpedo hit burst (Ansimuz Hits-6 strip)
+    ProjectileSkin m_projSkinT2Frigate;   // Type 2 Frigate flight (Ansimuz waveform strip)
+    ProjectileSkin m_impactSkinT2Frigate; // Type 2 Frigate hit burst (Ansimuz Hits-5 strip)
+    ProjectileSkin m_projSkinT2Fighter;   // Type 2 Fighter flight (Ansimuz Bolt strip)
+    ProjectileSkin m_impactSkinT2Fighter; // Type 2 Fighter hit burst (Ansimuz Hits-3 strip)
+
     std::vector<HealingStone> m_healingStones; // Active healing pickups
     float m_stoneSpawnTimer;                   // Countdown to next spawn attempt
 
@@ -134,6 +168,17 @@ private:
         float   scale;  // world pixels per source pixel
     };
     std::vector<AsteroidExplosion> m_asteroidExplosions;
+
+    // Enemy destruction FX: one animated pack "Destruction" strip per enemy
+    // kill, matched to the enemy's hull variant (textures in GameFX.cpp).
+    struct EnemyExplosion
+    {
+        Vector2 position;
+        float   timer;  // seconds since spawn
+        int     strip;  // index into the enemy destruction strip table
+        float   scale;  // world pixels per source pixel
+    };
+    std::vector<EnemyExplosion> m_enemyExplosions;
 
     // Critical-health meteor rain (health < 10%): rocks spawn above the
     // camera view and fall vertically. They are ordinary Asteroids flagged
@@ -210,25 +255,34 @@ private:
         float   timer;
     };
     std::vector<ShieldImpact> m_shieldImpacts;
-    Enemy m_testEnemy; // Milestone 1: single test enemy (rear chaser)
-    EnemyInterceptor m_testEnemy2; // Front interceptor test enemy
+    Enemy m_testEnemy; // Type 1 form: Fighter (variant 0, follow-behind)
+    Enemy m_frigate;   // Type 1 form: Frigate (variant 1, orbit + fire)
+    Enemy m_torpedoShip; // Type 1 form: Torpedo Ship (variant 2, sweep + heavy shots)
+    EnemyInterceptor m_testEnemy2; // Type 2 Torpedo Ship (variant 0, follow-behind)
+    EnemyInterceptor m_enemy2Frigate; // Type 2 Frigate (variant 1, flank passes)
+    EnemyInterceptor m_enemy2Fighter; // Type 2 Fighter (variant 2, strafe follow)
     EnemyBomber m_bomber; // Type 3: slow world-wide wanderer (Phase 1)
 
-    // Exclusive contact engagement: only ONE enemy may overlap the player.
-    // m_contactOwner: 0 = none, 1 = Enemy Type 1, 2 = Enemy Type 2.
-    int m_contactOwner;
-
-    // Runtime enable toggles (keys 1/2): a disabled enemy freezes in place,
-    // is not drawn, cannot shoot or deal contact damage, and is excluded
+    // Runtime enable toggles (keys 1/7/8 for the Type 1 forms, 2 for
+    // Type 2): a disabled enemy freezes in place,
+    // is not drawn, cannot shoot, and is excluded
     // from engagement, bullet hits, and respawning. Type 3 is unaffected.
-    bool m_enemy1Enabled;
-    bool m_enemy2Enabled;
+    bool m_enemy1Enabled;   // Fighter
+    bool m_frigateEnabled;
+    bool m_torpedoEnabled;
+    bool m_enemy2Enabled;   // Type 2 Torpedo Ship
+    bool m_enemy2FrigateEnabled;
+    bool m_enemy2FighterEnabled;
 
     // Enemy activation delay (game start / player respawn) and per-enemy
     // respawn timers after destruction.
     float m_enemyActivateTimer;
     float m_enemy1RespawnTimer;
+    float m_frigateRespawnTimer;
+    float m_torpedoRespawnTimer;
     float m_enemy2RespawnTimer;
+    float m_enemy2FrigateRespawnTimer;
+    float m_enemy2FighterRespawnTimer;
     float m_bomberRespawnTimer; // Bomber (Type 3) respawn countdown
 
     // Scoring: total score + per-type kill counters (persist across respawns)
@@ -248,6 +302,8 @@ private:
     void SpawnAsteroidDebris(Vector2 pos, float radius);
     void SpawnAsteroidBlast(Vector2 pos, float radius);
     void SpawnAsteroidExplosion(Vector2 pos, float collisionReach);
+    // enemyKind: 1 = Type 1, 2 = Type 2, 3 = Bomber; variant = skin index.
+    void SpawnEnemyExplosion(Vector2 pos, int enemyKind, int variant, float drawSize);
     void TriggerAsteroidExplosionSound(); // one-shot blast SFX, qualifying events only
     void UpdateAsteroidRain(float dt);  // critical-health meteor spawning + flame emission
     void SpawnMeteor();                 // one falling rock above the camera view
@@ -264,11 +320,44 @@ private:
     void DrawAsteroidDebris() const;
     void DrawAsteroidBlasts() const;
     void DrawAsteroidExplosions() const;
+    void DrawEnemyExplosions() const;
 
     // Projectile management
     void SpawnPlayerBullet();
     void UpdateBullets(float dt);
+    // Critical-health suppression: while active, all enemies retreat
+    // outside the camera view, cannot fire, and cannot respawn; in-flight
+    // enemy shots/bombs cannot damage the player. Stays active for a
+    // 3-second recovery hold after health rises back above
+    // CRITICAL_HEALTH_THRESHOLD — a drop back to <=10% re-arms it
+    // instantly and resets the timer.
+    //
+    // SHARED CONTRACT for every current and future enemy form: the flag
+    // gates the single enemy-update block in Game::Update — an enemy's
+    // Update() (the only place its fire flag can be set) never runs while
+    // suppressed, so no form can bypass the restriction. New forms added
+    // to that block inherit the behaviour automatically; do not spawn
+    // projectiles for an enemy anywhere else.
+    bool  m_enemiesSuppressed = false;
+    float m_recoveryTimer = 0.0f;
+
+    void UpdateEnemySuppression(float dt);
+    void UpdateEnemyRetreat(float dt);
     void UpdateEnemyProjectiles(float dt);
+    void UpdateProjectileImpacts(float dt);
+    void UpdatePendingShots(float dt);
+    // Shared Type 1 firing path: launches the projectile toward the enemy's
+    // aim point; secondShotDelay > 0 queues a follow-up shot (Torpedo Ship).
+    void FireEnemyProjectile(Enemy& enemy, const ProjectileSkin* skin,
+                             const ProjectileSkin* impactSkin, float projSpeed,
+                             float damage, Color color, float secondShotDelay);
+    // Shared Type 2 firing path: launches one shot at the player plus
+    // (burstCount - 1) staggered follow-ups via the pending-shot queue.
+    void FireInterceptorProjectile(EnemyInterceptor& enemy,
+                                   const ProjectileSkin* skin,
+                                   const ProjectileSkin* impactSkin,
+                                   float projSpeed, float damage, Color color,
+                                   int burstCount);
     void UpdateBombs(float dt);
 
     // Healing stone management
@@ -283,11 +372,11 @@ private:
     void DrawCollectEffects() const; // GameFX.cpp — bursts + homing motes
     void DrawShieldImpacts() const;  // GameFX.cpp — flash + ripple per block
 
-    // Enemy spawn repositioning + exclusive contact engagement
+    // Enemy spawn repositioning
     void RepositionEnemiesInView();
     bool TryFindEnemySpawnPos(Vector2 viewCenter, const std::vector<Vector2>& avoidPos,
                               Vector2& outPos) const;
-    void UpdateEnemyContacts();
+    void CheckEnemyPlayerContacts();
     void CheckBulletEnemyHits();
     void UpdateEnemyRespawns(float dt);
     void UpdateBomberRespawn(float dt);

@@ -34,7 +34,7 @@
 
 #include "raylib.h"
 
-class Player; // forward declaration — blast applied via behavior method
+class Player;          // forward declaration — blast applied via behavior method
 
 // ----------------------------------------------------------------------------
 // Bomb Tuning (Phases 4-6 — launch, warning, explosion + blast damage)

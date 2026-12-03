@@ -20,6 +20,7 @@
 #pragma once
 
 #include "raylib.h"
+#include "EnemyShipVisual.h"
 
 // ----------------------------------------------------------------------------
 // Bomber Tuning (Phase 1 — movement & health only)
@@ -37,6 +38,9 @@ constexpr float ENEMY3_MAX_HEALTH = 8.0f;       // HP — destroyed at 0
 constexpr float ENEMY3_ATTACK_INTERVAL = 3.5f;  // seconds between bomb launches
 constexpr float ENEMY3_ATTACK_RANGE    = 900.0f;// px — max distance to the player
 
+// World-space width/height the hull sprite is drawn at (visual only).
+constexpr float ENEMY3_DRAW_SIZE = 72.0f;
+
 class EnemyBomber
 {
     // Grant Game access to position for spawn separation checks (same
@@ -50,6 +54,12 @@ private:
     float   m_health;      // HP — enemy is destroyed at 0
     float   m_attackTimer;   // seconds until the next bomb launch is ready
     bool    m_bombRequested; // one-frame flag: Game spawns a Bomb when set
+    Vector2 m_facing;        // render-only: last movement direction (unit-ish)
+    EnemyShipVisual m_visual; // hull + engine sprite for the active variant
+    int     m_visualVariant;  // active skin-table index (destruction FX lookup)
+
+    // Loads the hull/engine textures for a skin-table variant index.
+    void LoadVisuals(int variant);
 
     // Picks a new random destination inside the given world bounds
     void PickNewDestination(float minX, float minY, float maxX, float maxY);
@@ -78,4 +88,7 @@ public:
     // Full respawn after destruction (Phase 3): fresh position, restored
     // health, and a clean wander state — behaves like a new Bomber.
     void RespawnAt(Vector2 spawnPos);
+
+    // Switches the rendered hull/engine variant (visual only).
+    void SetVisualVariant(int variant);
 };

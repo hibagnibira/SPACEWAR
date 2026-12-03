@@ -196,7 +196,8 @@ namespace
         Texture2D texture;
         int frameW;
         int frameH;
-        int frameCount; // usable (non-empty) frames
+        int frameCount;  // usable (non-empty) frames
+        int startFrame;  // first frame drawn (opening poses may be skipped)
     };
 
     Texture2D LoadFxTexture(const char* relPath)
@@ -269,6 +270,66 @@ namespace
         static ExplosionAssets assets;
         return assets;
     }
+
+    // ----------------------------------------------------------------------------
+    // Enemy destruction strips: the matching "Destruction" animation for every
+    // selectable hull variant, indexed as (enemyKind - 1) * 3 + variant so
+    // Game can look one up from the enemy's skin-table index.
+    //   kind 1 (Pack 1):   Fighter, Frigate, Torpedo Ship
+    //   kind 2 (Pack 2):   Torpedo Ship, Frigate, Fighter   (Nairan)
+    //   kind 3 (Pack 3):   Frigate, Bomber, Battlecruiser  (Nautolan)
+    // frameCount values are the usable (non-empty) frame counts — trailing
+    // blank cells were verified and trimmed.
+    // ----------------------------------------------------------------------------
+    struct EnemyDestructionAssets
+    {
+        ExplosionStrip strips[9];
+
+        EnemyDestructionAssets()
+        {
+            constexpr const char* PATHS[] =
+            {
+                // Type 1 — Pack 1
+                "assets/enemies/enemy 1/Destruction/PNGs/Fighter Destruction.png",
+                "assets/enemies/enemy 1/Destruction/PNGs/Frigate Destruction.png",
+                "assets/enemies/enemy 1/Destruction/PNGs/Torpedo Ship Destruction.png",
+                // Type 2 — Pack 2 (Nairan)
+                "assets/enemies/enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Destruction/PNGs/Nairan - Torpedo Ship -  Destruction.png",
+                "assets/enemies/enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Destruction/PNGs/Nairan - Frigate -  Destruction.png",
+                "assets/enemies/enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Destruction/PNGs/Nairan - Fighter -  Destruction.png",
+                // Type 3 — Pack 3 (Nautolan)
+                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Frigate.png",
+                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Bomber.png",
+                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Battlecruiser.png"
+            };
+            constexpr int FRAME_COUNTS[] = { 8, 9, 9, 16, 16, 16, 9, 9, 12 };
+            // Type 1 forms skip the first four destruction frames (wind-up
+            // poses); every other strip plays from frame 0.
+            constexpr int START_FRAMES[] = { 4, 4, 4, 0, 0, 0, 0, 0, 0 };
+            for (int i = 0; i < 9; ++i)
+            {
+                strips[i].texture = LoadFxTexture(PATHS[i]);
+                strips[i].frameW = (strips[i].texture.id != 0) ? strips[i].texture.height : 0;
+                strips[i].frameH = strips[i].frameW; // strips are square frames
+                strips[i].frameCount = (strips[i].texture.id != 0)
+                                     ? FRAME_COUNTS[i] : 0;
+                strips[i].startFrame = START_FRAMES[i];
+            }
+        }
+        ~EnemyDestructionAssets()
+        {
+            for (int i = 0; i < 9; ++i)
+            {
+                if (strips[i].texture.id != 0) UnloadTexture(strips[i].texture);
+            }
+        }
+    };
+
+    const EnemyDestructionAssets& GetEnemyDestructionAssets()
+    {
+        static EnemyDestructionAssets assets;
+        return assets;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -299,6 +360,34 @@ void Game::SpawnAsteroidExplosion(Vector2 pos, float collisionReach)
 
     m_asteroidExplosions.push_back({ pos, 0.0f, stripIndex,
                                      worldSize / static_cast<float>(strip.frameW) });
+}
+
+// ----------------------------------------------------------------------------
+// SpawnEnemyExplosion
+// Queues the hull-matched destruction strip at the enemy's position. The
+// enemy itself is already dead (IsDestroyed) — this is purely the visual
+// played where it died. Visual only; scoring/respawn are handled by Game.
+// ----------------------------------------------------------------------------
+void Game::SpawnEnemyExplosion(Vector2 pos, int enemyKind, int variant, float drawSize)
+{
+    const EnemyDestructionAssets& assets = GetEnemyDestructionAssets();
+
+    int index = (enemyKind - 1) * 3 + variant;
+    if (index < 0 || index >= 9) index = 0;
+    const ExplosionStrip& strip = assets.strips[index];
+    if (strip.frameCount <= 0 || strip.frameW <= 0)
+    {
+        return; // asset missing — the enemy simply vanishes as before
+    }
+
+    // Each frame is drawn at ~2x the hull's world size so the breakup reads
+    // clearly; clamped so small/large hulls stay sane.
+    float worldSize = drawSize * 2.0f;
+    if (worldSize < EXPLOSION_WORLD_MIN) worldSize = EXPLOSION_WORLD_MIN;
+    if (worldSize > EXPLOSION_WORLD_MAX) worldSize = EXPLOSION_WORLD_MAX;
+
+    m_enemyExplosions.push_back({ pos, 0.0f, index,
+                                  worldSize / static_cast<float>(strip.frameW) });
 }
 
 // ----------------------------------------------------------------------------
@@ -360,6 +449,19 @@ void Game::UpdateAsteroidFX(float dt)
         if (it->timer >= EXPLOSION_DURATION)
         {
             it = m_asteroidExplosions.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    for (auto it = m_enemyExplosions.begin(); it != m_enemyExplosions.end(); )
+    {
+        it->timer += dt;
+        if (it->timer >= EXPLOSION_DURATION)
+        {
+            it = m_enemyExplosions.erase(it);
         }
         else
         {
@@ -598,6 +700,54 @@ void Game::DrawAsteroidExplosions() const
         }
         const float frameDuration = EXPLOSION_DURATION / strip.frameCount;
         int frame = 3 + static_cast<int>(boom.timer / frameDuration);
+        if (frame >= strip.frameCount) frame = strip.frameCount - 1;
+
+        const Rectangle src = { static_cast<float>(frame * strip.frameW), 0.0f,
+                                static_cast<float>(strip.frameW),
+                                static_cast<float>(strip.frameH) };
+        const float w = strip.frameW * boom.scale;
+        const float h = strip.frameH * boom.scale;
+        const Rectangle dest = { boom.position.x - w * 0.5f,
+                                 boom.position.y - h * 0.5f, w, h };
+
+        float fade = 1.0f;
+        const float fadeStart = EXPLOSION_DURATION * 0.8f;
+        if (boom.timer > fadeStart)
+        {
+            fade = 1.0f - (boom.timer - fadeStart) / (EXPLOSION_DURATION - fadeStart);
+        }
+        const Color tint = { 255, 255, 255,
+                             static_cast<unsigned char>(255.0f * fade) };
+        DrawTexturePro(strip.texture, src, dest, { 0.0f, 0.0f }, 0.0f, tint);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawEnemyExplosions
+// Same playback rules as DrawAsteroidExplosions (fixed duration, fade over
+// the last 20%) but plays every queued hull-matched destruction strip from
+// frame 0 — the pack animations are authored to start at the moment of
+// impact, unlike the asteroid strips whose opening poses are skipped.
+// ----------------------------------------------------------------------------
+void Game::DrawEnemyExplosions() const
+{
+    const EnemyDestructionAssets& assets = GetEnemyDestructionAssets();
+
+    for (const EnemyExplosion& boom : m_enemyExplosions)
+    {
+        const ExplosionStrip& strip = assets.strips[boom.strip];
+        if (strip.frameCount <= 0)
+        {
+            continue;
+        }
+
+        // Per-strip start frame: Type 1 destructions open at frame 2 so the
+        // blast reads as immediate. Per-frame timing is unchanged
+        // (EXPLOSION_DURATION / frameCount) — playback speed and total
+        // lifetime stay exactly as before; the last frame holds until the
+        // explosion expires, same convention as the asteroid strips.
+        const float frameDuration = EXPLOSION_DURATION / strip.frameCount;
+        int frame = strip.startFrame + static_cast<int>(boom.timer / frameDuration);
         if (frame >= strip.frameCount) frame = strip.frameCount - 1;
 
         const Rectangle src = { static_cast<float>(frame * strip.frameW), 0.0f,

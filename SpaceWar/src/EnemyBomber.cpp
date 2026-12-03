@@ -8,6 +8,7 @@
 #include "EnemyBomber.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 EnemyBomber::EnemyBomber(Vector2 spawnPos, float size)
     : position(spawnPos)
@@ -16,7 +17,48 @@ EnemyBomber::EnemyBomber(Vector2 spawnPos, float size)
     , m_health(ENEMY3_MAX_HEALTH)
     , m_attackTimer(ENEMY3_ATTACK_INTERVAL)
     , m_bombRequested(false)
+    , m_facing{ 1.0f, 0.0f }
+    , m_visualVariant(0)
 {
+    LoadVisuals(0);
+}
+
+// ----------------------------------------------------------------------------
+// Type 3 skin table: Pack 3 (Nautolan) hull + engine strips.
+// Variants: 0 = Frigate, 1 = Bomber, 2 = Battlecruiser.
+// ----------------------------------------------------------------------------
+namespace
+{
+    struct BomberSkin { const char* hull; const char* engine; };
+
+    const BomberSkin ENEMY3_SKINS[] = {
+        // Frigate
+        { "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Designs - Base/PNGs/Nautolan Ship - Frigate - Base.png",
+          "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Engine Effects/PNGs/Nautolan Ship - Frigate - Engine Effect.png" },
+        // Bomber
+        { "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Designs - Base/PNGs/Nautolan Ship - Bomber - Base.png",
+          "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Engine Effects/PNGs/Nautolan Ship - Bomber - Engine Effect.png" },
+        // Battlecruiser
+        { "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Designs - Base/PNGs/Nautolan Ship - Battlecruiser - Base.png",
+          "enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Engine Effects/PNGs/Nautolan Ship - Battlecruiser - Engine Effect.png" },
+    };
+    constexpr int ENEMY3_SKIN_COUNT = static_cast<int>(sizeof(ENEMY3_SKINS) / sizeof(ENEMY3_SKINS[0]));
+}
+
+void EnemyBomber::LoadVisuals(int variant)
+{
+    if (variant < 0 || variant >= ENEMY3_SKIN_COUNT) variant = 0;
+    const BomberSkin& skin = ENEMY3_SKINS[variant];
+    m_visualVariant = variant;
+
+    // TryLoadTexture resolves "assets/" then "../../assets/" prefixes.
+    m_visual.Load(("enemies/" + std::string(skin.hull)).c_str(),
+                  ("enemies/" + std::string(skin.engine)).c_str());
+}
+
+void EnemyBomber::SetVisualVariant(int variant)
+{
+    LoadVisuals(variant);
 }
 
 // ----------------------------------------------------------------------------
@@ -129,6 +171,13 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, float worldWidth, float wo
         dirY /= steerLen;
     }
 
+    // Render-only: remember the final movement direction so the sprite
+    // faces where the ship is actually going.
+    if (steerLen > 0.0001f)
+    {
+        m_facing = { dirX, dirY };
+    }
+
     // --- Move (frame-rate independent) ---
     position.x += dirX * ENEMY3_SPEED * dt;
     position.y += dirY * ENEMY3_SPEED * dt;
@@ -140,7 +189,14 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, float worldWidth, float wo
 
 void EnemyBomber::Draw() const
 {
-    // Placeholder: purple triangle — distinct from red/orange Type 1/2 circles
+    if (m_visual.IsReady())
+    {
+        const float angle = std::atan2(m_facing.y, m_facing.x);
+        m_visual.Draw(position, angle, ENEMY3_DRAW_SIZE);
+        return;
+    }
+
+    // Fallback: purple triangle — distinct from red/orange Type 1/2 circles
     const Vector2 p1 = { position.x, position.y - radius * 1.3f };
     const Vector2 p2 = { position.x - radius, position.y + radius };
     const Vector2 p3 = { position.x + radius, position.y + radius };

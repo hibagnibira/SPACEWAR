@@ -4,18 +4,95 @@
 #include "EnemyInterceptor.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
 
-EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size)
+EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size, float followLane, int variant)
     : position(spawnPos)
     , radius(size)
     , m_destination(spawnPos)
-    , m_sideOffset(1.0f)
     , m_isChasing(false)
     , m_health(ENEMY2_MAX_HEALTH)
-    , m_cornerHolding(false)
     , m_fireTimer(ENEMY2_FIRE_INTERVAL)
     , m_shotRequested(false)
+    , m_facing{ 1.0f, 0.0f }
+    , m_followLane(followLane)
+    , m_visualVariant(0)
+    , m_passTarget(spawnPos)
+    , m_passValid(false)
+    , m_passDone(false)
+    , m_passTimer(0.0f)
+    , m_passSide(1.0f)
+    , m_strafeTimer(ENEMY2_STRAFE_PERIOD)
+    , m_strafeSign(1.0f)
 {
+    LoadVisuals(variant);
+}
+
+// ----------------------------------------------------------------------------
+// Type 2 skin table: Pack 2 (Nairan) hull + engine strips.
+// Variants: 0 = Torpedo Ship, 1 = Frigate, 2 = Fighter.
+// ----------------------------------------------------------------------------
+namespace
+{
+    struct InterceptorSkin { const char* hull; const char* engine; };
+
+    const InterceptorSkin ENEMY2_SKINS[] = {
+        // Torpedo Ship
+        { "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Designs - Base/PNGs/Nairan - Torpedo Ship - Base.png",
+          "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Engine Effects/PNGs/Nairan - Torpedo Ship - Engine.png" },
+        // Frigate
+        { "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Designs - Base/PNGs/Nairan - Frigate - Base.png",
+          "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Engine Effects/PNGs/Nairan - Frigate - Engine.png" },
+        // Fighter
+        { "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Designs - Base/PNGs/Nairan - Fighter - Base.png",
+          "enemy 2/Foozle_2DS0013_Void_EnemyFleet_2/Nairan/Engine Effects/PNGs/Nairan - Fighter - Engine.png" },
+    };
+    constexpr int ENEMY2_SKIN_COUNT = static_cast<int>(sizeof(ENEMY2_SKINS) / sizeof(ENEMY2_SKINS[0]));
+
+    // ----------------------------------------------------------------------------
+    // Type 2 form tuning, indexed by the same variant as ENEMY2_SKINS.
+    //   moveMode: 0 = follow-behind (Torpedo Ship — unchanged),
+    //             1 = flank passes (Frigate), 2 = strafe follow (Fighter).
+    // ----------------------------------------------------------------------------
+    struct InterceptorFormTuning
+    {
+        float fireInterval;
+        int   moveMode;
+    };
+
+    const InterceptorFormTuning INTERCEPTOR_FORM_TUNING[] = {
+        // Torpedo Ship — existing behaviour: follow-behind, rapid single shots
+        { ENEMY2_FIRE_INTERVAL,       0 },
+        // Frigate — flank passes; Game fires the burst once per pass
+        { ENEMY2_FRIGATE_FIRE_INTERVAL, 1 },
+        // Fighter — loose follow + strafe, quick single shots
+        { ENEMY2_FIGHTER_FIRE_INTERVAL, 2 },
+    };
+    constexpr int INTERCEPTOR_FORM_COUNT =
+        static_cast<int>(sizeof(INTERCEPTOR_FORM_TUNING) / sizeof(INTERCEPTOR_FORM_TUNING[0]));
+
+    const InterceptorFormTuning& InterceptorFormTuningFor(int variant)
+    {
+        if (variant < 0 || variant >= INTERCEPTOR_FORM_COUNT) variant = 0;
+        return INTERCEPTOR_FORM_TUNING[variant];
+    }
+}
+
+void EnemyInterceptor::LoadVisuals(int variant)
+{
+    if (variant < 0 || variant >= ENEMY2_SKIN_COUNT) variant = 0;
+    const InterceptorSkin& skin = ENEMY2_SKINS[variant];
+    m_visualVariant = variant;
+    m_fireTimer = InterceptorFormTuningFor(variant).fireInterval; // per-form cadence
+
+    // TryLoadTexture resolves "assets/" then "../../assets/" prefixes.
+    m_visual.Load(("enemies/" + std::string(skin.hull)).c_str(),
+                  ("enemies/" + std::string(skin.engine)).c_str());
+}
+
+void EnemyInterceptor::SetVisualVariant(int variant)
+{
+    LoadVisuals(variant);
 }
 
 // ----------------------------------------------------------------------------
@@ -34,6 +111,33 @@ void EnemyInterceptor::PickNewDestination(float minX, float minY, float maxX, fl
 }
 
 // ----------------------------------------------------------------------------
+// PickFlankPass (Frigate form)
+// Flank waypoint beyond the player on the far side, offset laterally to the
+// alternating flank — the ship approaches from an angle, passes across the
+// battlefield, then repositions on the opposite side for the next pass.
+// ----------------------------------------------------------------------------
+void EnemyInterceptor::PickFlankPass(Vector2 playerPos)
+{
+    float ex = position.x - playerPos.x;
+    float ey = position.y - playerPos.y;
+    const float el = std::hypot(ex, ey);
+    if (el > 1.0f) { ex /= el; ey /= el; }
+    else { ex = 1.0f; ey = 0.0f; }
+
+    // Perpendicular to the enemy->player axis, on the current flank side.
+    const float px = -ey * m_passSide;
+    const float py =  ex * m_passSide;
+
+    m_passTarget = {
+        playerPos.x - ex * ENEMY2_PASS_BEYOND + px * ENEMY2_FLANK_OFFSET,
+        playerPos.y - ey * ENEMY2_PASS_BEYOND + py * ENEMY2_FLANK_OFFSET
+    };
+    m_passSide = -m_passSide; // next pass uses the opposite flank
+    m_passValid = true;
+    m_passTimer = ENEMY2_PASS_TIMEOUT;
+}
+
+// ----------------------------------------------------------------------------
 // Update
 // Detection/wander/death rules mirror Enemy Type 1. While chasing, the
 // target is an intercept point ahead of the player's facing direction.
@@ -41,7 +145,7 @@ void EnemyInterceptor::PickNewDestination(float minX, float minY, float maxX, fl
 void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
                               Vector2 playerVelocity,
                               const Camera2D& camera, float worldWidth, float worldHeight,
-                              bool playerAccelerating, bool playerDead, bool avoidContact,
+                              bool playerAccelerating, bool playerDead,
                               Vector2 otherEnemyPos, bool otherEnemyActive)
 {
     if (dt <= 0.0f || IsDestroyed()) return;
@@ -69,8 +173,12 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     }
 
     // --- Firing cooldown: only while chasing a live player. Game reads
-    // m_shotRequested (friendship) and spawns the actual projectile. ---
-    if (m_isChasing && !playerDead)
+    // m_shotRequested (friendship) and spawns the actual projectile.
+    // The Frigate (moveMode 1) only fires its burst after a flank pass
+    // completes — m_passDone gates the trigger until then. ---
+    const InterceptorFormTuning& tune = InterceptorFormTuningFor(m_visualVariant);
+    const bool mayFire = (tune.moveMode != 1) || m_passDone;
+    if (m_isChasing && !playerDead && mayFire)
     {
         m_fireTimer -= dt;
         if (m_fireTimer <= 0.0f)
@@ -80,145 +188,102 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             if (std::hypot(fdx, fdy) > 1.0f)
             {
                 m_shotRequested = true;
+                m_passDone = false; // burst consumed — wait for the next pass
             }
-            m_fireTimer = ENEMY2_FIRE_INTERVAL;
+            m_fireTimer = tune.fireInterval;
         }
     }
 
-    // --- Choose this frame's movement target ---
-    Vector2 target;
+    // --- Movement ---
+    // While chasing, FollowSteering owns the smoothed velocity: it steers
+    // toward an anchor trailing the player's motion, ramps speed down near
+    // the anchor, and keeps the last meaningful player direction while the
+    // player coasts — producing gradual corrections instead of jitter.
+    // While wandering (not yet detected, or player dead), the classic
+    // random-destination steering below is unchanged.
+    Vector2 velocity{ 0.0f, 0.0f };
     if (m_isChasing && !playerDead)
     {
-        // Intercept point: ahead of the player along its facing, offset
-        // sideways by the perpendicular. Recomputed every frame so the
-        // enemy adapts as the player moves and turns.
-        const Vector2 perp = { -playerFacing.y, playerFacing.x };
-
-        // Distance to the CURRENT-side intercept point; on arrival, re-roll
-        // the side so the enemy repositions left/right instead of orbiting
-        // or oscillating.
-        const Vector2 currentIntercept = {
-            playerPos.x + playerFacing.x * ENEMY2_INTERCEPT_DISTANCE +
-                perp.x * m_sideOffset * ENEMY2_SIDE_DISTANCE,
-            playerPos.y + playerFacing.y * ENEMY2_INTERCEPT_DISTANCE +
-                perp.y * m_sideOffset * ENEMY2_SIDE_DISTANCE
-        };
-        const float distToIntercept = std::hypot(currentIntercept.x - position.x,
-                                                currentIntercept.y - position.y);
-        if (distToIntercept <= ENEMY2_ARRIVE_DISTANCE)
+        if (tune.moveMode == 0)
         {
-            m_sideOffset = (GetRandomValue(0, 1) == 0) ? -1.0f : 1.0f;
+            // Torpedo Ship: unchanged follow-behind steering.
+            const float maxSpeed = playerAccelerating
+                ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
+            velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
+                                      playerFacing, m_followLane, maxSpeed,
+                                      worldWidth, worldHeight, radius);
         }
-
-        // Direct-approach reaction: if the player is moving toward this
-        // enemy (head-on), confront them directly instead of holding the
-        // intercept point. Computed from the player's actual velocity.
-        const float distToPlayer = std::hypot(playerPos.x - position.x,
-                                              playerPos.y - position.y);
-        const float playerSpeed = std::hypot(playerVelocity.x, playerVelocity.y);
-        bool playerApproaching = false;
-        if (distToPlayer > 1.0f && distToPlayer <= ENEMY2_CONFRONT_RANGE &&
-            playerSpeed > 50.0f)
+        else if (tune.moveMode == 1)
         {
-            const float dot = ((playerPos.x - position.x) * playerVelocity.x +
-                               (playerPos.y - position.y) * playerVelocity.y) /
-                              (distToPlayer * playerSpeed);
-            playerApproaching = dot > ENEMY2_CONFRONT_DOT;
-        }
-
-        if (playerApproaching)
-        {
-            target = playerPos; // close the distance and confront
+            // Frigate (flanker): fly through waypoint passes on alternating
+            // flanks; each completed pass arms the burst shot.
+            if (!m_passValid)
+            {
+                PickFlankPass(playerPos);
+            }
+            m_passTimer -= dt;
+            const float passDist = std::hypot(m_passTarget.x - position.x,
+                                              m_passTarget.y - position.y);
+            if (passDist <= ENEMY2_PASS_ARRIVE || m_passTimer <= 0.0f)
+            {
+                m_passValid = false;
+                m_passDone = true;
+                // Burst should leave soon after the reposition — prime the
+                // cooldown so it doesn't sit at a full interval.
+                if (m_fireTimer > 0.3f) m_fireTimer = 0.3f;
+            }
+            else
+            {
+                float dirX = m_passTarget.x - position.x;
+                float dirY = m_passTarget.y - position.y;
+                const float len = std::hypot(dirX, dirY);
+                if (len > 0.0001f) { dirX /= len; dirY /= len; }
+                const float spd = playerAccelerating
+                    ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_FLANK_SPEED;
+                velocity = { dirX * spd, dirY * spd };
+            }
         }
         else
         {
-            target = {
-                playerPos.x + playerFacing.x * ENEMY2_INTERCEPT_DISTANCE +
-                    perp.x * m_sideOffset * ENEMY2_SIDE_DISTANCE,
-                playerPos.y + playerFacing.y * ENEMY2_INTERCEPT_DISTANCE +
-                    perp.y * m_sideOffset * ENEMY2_SIDE_DISTANCE
-            };
-        }
+            // Fighter (evasive pursuer): follow-behind like the Torpedo Ship
+            // but looser, plus a perpendicular strafe that flips direction
+            // on a fixed period — the ship weaves instead of trailing dead
+            // astern. Aim stays at the player's current position, so shots
+            // remain imperfect leads for future difficulty tuning.
+            const float maxSpeed = playerAccelerating
+                ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
+            velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
+                                      playerFacing, m_followLane, maxSpeed,
+                                      worldWidth, worldHeight, radius);
 
-        // Exclusive contact engagement: while the OTHER enemy owns contact,
-        // keep backing away from the player for the duration of the
-        // engagement, then normal AI resumes automatically.
-        if (avoidContact)
-        {
-            const float adx = position.x - playerPos.x;
-            const float ady = position.y - playerPos.y;
-            const float adist = std::hypot(adx, ady);
-            if (adist > 0.001f)
+            m_strafeTimer -= dt;
+            if (m_strafeTimer <= 0.0f)
             {
-                target = {
-                    position.x + (adx / adist) * ENEMY2_CONTACT_AVOID_DISTANCE,
-                    position.y + (ady / adist) * ENEMY2_CONTACT_AVOID_DISTANCE
-                };
+                m_strafeSign = -m_strafeSign;
+                m_strafeTimer = ENEMY2_STRAFE_PERIOD;
             }
-        }
-
-        // Corner/edge awareness: distance band with hysteresis (same rule
-        // as Enemy Type 1). Far -> approach to preferred distance; inside
-        // [MIN, MAX] -> hold THIS enemy's own position (no shared ring
-        // attractor -> no wall-corner shaking); too close -> ease away.
-        // Hysteresis prevents threshold flutter; boundary steering and
-        // separation still apply while holding.
-        // Infinite world: worldWidth/worldHeight are symmetric half-extents
-        // centered on the origin, so legal space is [-extent, +extent].
-        const float boundMinX = -worldWidth;
-        const float boundMaxX =  worldWidth;
-        const float boundMinY = -worldHeight;
-        const float boundMaxY =  worldHeight;
-
-        const bool playerNearEdge =
-            playerPos.x < boundMinX + ENEMY2_CORNER_MARGIN ||
-            playerPos.x > boundMaxX - ENEMY2_CORNER_MARGIN ||
-            playerPos.y < boundMinY + ENEMY2_CORNER_MARGIN ||
-            playerPos.y > boundMaxY - ENEMY2_CORNER_MARGIN;
-        if (playerNearEdge)
-        {
-            const float rdx = position.x - playerPos.x;
-            const float rdy = position.y - playerPos.y;
-            const float rdist = std::hypot(rdx, rdy);
-            if (rdist > 0.001f)
+            // Perpendicular to the enemy->player axis = sideways strafe.
+            float rx = position.x - playerPos.x;
+            float ry = position.y - playerPos.y;
+            const float rl = std::hypot(rx, ry);
+            if (rl > 1.0f)
             {
-                if (m_cornerHolding)
+                rx /= rl; ry /= rl;
+                velocity.x += -ry * m_strafeSign * ENEMY2_STRAFE_AMP;
+                velocity.y +=  rx * m_strafeSign * ENEMY2_STRAFE_AMP;
+                const float cap = maxSpeed * 0.95f;
+                const float spd = std::hypot(velocity.x, velocity.y);
+                if (spd > cap)
                 {
-                    if (rdist > ENEMY2_HOLD_MAX_DIST + ENEMY2_HOLD_HYSTERESIS ||
-                        rdist < ENEMY2_HOLD_MIN_DIST - ENEMY2_HOLD_HYSTERESIS)
-                    {
-                        m_cornerHolding = false;
-                    }
-                    else
-                    {
-                        target = position; // hold station
-                    }
-                }
-                if (!m_cornerHolding)
-                {
-                    if (rdist > ENEMY2_HOLD_MAX_DIST)
-                    {
-                        const float scale = ENEMY2_HOLD_PREFERRED_DIST / rdist;
-                        target = {
-                            playerPos.x + rdx * scale,
-                            playerPos.y + rdy * scale
-                        };
-                    }
-                    else if (rdist < ENEMY2_HOLD_MIN_DIST)
-                    {
-                        const float scale = ENEMY2_HOLD_MIN_DIST / rdist;
-                        target = {
-                            playerPos.x + rdx * scale,
-                            playerPos.y + rdy * scale
-                        };
-                    }
-                    else
-                    {
-                        m_cornerHolding = true;
-                        target = position;
-                    }
+                    velocity.x *= cap / spd;
+                    velocity.y *= cap / spd;
                 }
             }
+        }
+        const float spd = std::hypot(velocity.x, velocity.y);
+        if (spd > 0.5f)
+        {
+            m_facing = { velocity.x / spd, velocity.y / spd };
         }
     }
     else
@@ -257,77 +322,80 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
         {
             PickNewDestination(minX, minY, maxX, maxY);
         }
-        target = m_destination;
-    }
+        Vector2 target = m_destination;
 
-    // --- Keep the movement target reachable: clamp it inside world bounds
-    // (radius inset). Intercept, hold-ring, and avoid-contact targets can
-    // otherwise land beyond a wall, making steering fight the hard clamp
-    // every frame (visible jitter near boundaries). ---
-    target.x = std::max(-worldWidth + radius, std::min(target.x, worldWidth - radius));
-    target.y = std::max(-worldHeight + radius, std::min(target.y, worldHeight - radius));
+        // --- Keep the movement target reachable: clamp it inside world
+        // bounds (radius inset). ---
+        target.x = std::max(-worldWidth + radius, std::min(target.x, worldWidth - radius));
+        target.y = std::max(-worldHeight + radius, std::min(target.y, worldHeight - radius));
 
-    // --- Direction toward target (normalized) ---
-    float dirX = target.x - position.x;
-    float dirY = target.y - position.y;
-    const float len = std::hypot(dirX, dirY);
-    // No AI target this frame (hold-station): residual boundary/separation
-    // biases must drift gently, not renormalize into a full-speed sprint.
-    const bool holdingStation = (len <= 0.0001f);
-    if (len > 0.0001f)
-    {
-        dirX /= len;
-        dirY /= len;
-    }
-
-    // --- Smooth boundary steering: bias direction inward near edges ---
-    if (position.x < -worldWidth + ENEMY2_BOUNDARY_MARGIN)
-    {
-        dirX += ENEMY2_BOUNDARY_STEER * ((-worldWidth + ENEMY2_BOUNDARY_MARGIN) - position.x) / ENEMY2_BOUNDARY_MARGIN;
-    }
-    else if (position.x > worldWidth - ENEMY2_BOUNDARY_MARGIN)
-    {
-        dirX -= ENEMY2_BOUNDARY_STEER * (position.x - (worldWidth - ENEMY2_BOUNDARY_MARGIN)) / ENEMY2_BOUNDARY_MARGIN;
-    }
-    if (position.y < -worldHeight + ENEMY2_BOUNDARY_MARGIN)
-    {
-        dirY += ENEMY2_BOUNDARY_STEER * ((-worldHeight + ENEMY2_BOUNDARY_MARGIN) - position.y) / ENEMY2_BOUNDARY_MARGIN;
-    }
-    else if (position.y > worldHeight - ENEMY2_BOUNDARY_MARGIN)
-    {
-        dirY -= ENEMY2_BOUNDARY_STEER * (position.y - (worldHeight - ENEMY2_BOUNDARY_MARGIN)) / ENEMY2_BOUNDARY_MARGIN;
-    }
-
-    // --- Enemy-to-enemy separation: soft repulsion bias inside the soft
-    // zone, applied on top of whatever the AI chose this frame ---
-    if (otherEnemyActive)
-    {
-        float sdx = position.x - otherEnemyPos.x;
-        float sdy = position.y - otherEnemyPos.y;
-        float sdist = std::hypot(sdx, sdy);
-        if (sdist < 0.0001f) { sdx = 1.0f; sdy = 0.0f; sdist = 1.0f; }
-        if (sdist < ENEMY2_SEPARATION_SOFT_DIST)
+        // --- Direction toward target (normalized) ---
+        float dirX = target.x - position.x;
+        float dirY = target.y - position.y;
+        const float len = std::hypot(dirX, dirY);
+        if (len > 0.0001f)
         {
-            const float strength = (ENEMY2_SEPARATION_SOFT_DIST - sdist) / ENEMY2_SEPARATION_SOFT_DIST;
-            dirX += (sdx / sdist) * ENEMY2_SEPARATION_STEER * strength;
-            dirY += (sdy / sdist) * ENEMY2_SEPARATION_STEER * strength;
+            dirX /= len;
+            dirY /= len;
         }
+
+        // --- Smooth boundary steering: bias direction inward near edges ---
+        if (position.x < -worldWidth + ENEMY2_BOUNDARY_MARGIN)
+        {
+            dirX += ENEMY2_BOUNDARY_STEER * ((-worldWidth + ENEMY2_BOUNDARY_MARGIN) - position.x) / ENEMY2_BOUNDARY_MARGIN;
+        }
+        else if (position.x > worldWidth - ENEMY2_BOUNDARY_MARGIN)
+        {
+            dirX -= ENEMY2_BOUNDARY_STEER * (position.x - (worldWidth - ENEMY2_BOUNDARY_MARGIN)) / ENEMY2_BOUNDARY_MARGIN;
+        }
+        if (position.y < -worldHeight + ENEMY2_BOUNDARY_MARGIN)
+        {
+            dirY += ENEMY2_BOUNDARY_STEER * ((-worldHeight + ENEMY2_BOUNDARY_MARGIN) - position.y) / ENEMY2_BOUNDARY_MARGIN;
+        }
+        else if (position.y > worldHeight - ENEMY2_BOUNDARY_MARGIN)
+        {
+            dirY -= ENEMY2_BOUNDARY_STEER * (position.y - (worldHeight - ENEMY2_BOUNDARY_MARGIN)) / ENEMY2_BOUNDARY_MARGIN;
+        }
+
+        // --- Enemy-to-enemy separation: soft repulsion bias inside the soft
+        // zone, applied on top of whatever the AI chose this frame ---
+        if (otherEnemyActive)
+        {
+            float sdx = position.x - otherEnemyPos.x;
+            float sdy = position.y - otherEnemyPos.y;
+            float sdist = std::hypot(sdx, sdy);
+            if (sdist < 0.0001f) { sdx = 1.0f; sdy = 0.0f; sdist = 1.0f; }
+            if (sdist < ENEMY2_SEPARATION_SOFT_DIST)
+            {
+                const float strength = (ENEMY2_SEPARATION_SOFT_DIST - sdist) / ENEMY2_SEPARATION_SOFT_DIST;
+                dirX += (sdx / sdist) * ENEMY2_SEPARATION_STEER * strength;
+                dirY += (sdy / sdist) * ENEMY2_SEPARATION_STEER * strength;
+            }
+        }
+
+        const float steerLen = std::hypot(dirX, dirY);
+        if (steerLen > 0.0001f)
+        {
+            dirX /= steerLen;
+            dirY /= steerLen;
+        }
+
+        // Render-only: remember the final movement direction so the sprite
+        // faces where the ship is actually going.
+        if (steerLen > 0.0001f)
+        {
+            m_facing = { dirX, dirY };
+        }
+
+        // Boost only while player is alive+accelerating
+        const float currentSpeed = (playerAccelerating && !playerDead)
+            ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
+        velocity = { dirX * currentSpeed, dirY * currentSpeed };
     }
 
-    const float steerLen = std::hypot(dirX, dirY);
-    if (steerLen > 0.0001f)
-    {
-        dirX /= steerLen;
-        dirY /= steerLen;
-    }
-
-    // --- Move (frame-rate independent); boost only while player is alive+accelerating ---
-    const float currentSpeed = holdingStation
-        ? ENEMY2_HOLD_DRIFT_SPEED
-        : ((playerAccelerating && !playerDead)
-            ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL);
-    position.x += dirX * currentSpeed * dt;
-    position.y += dirY * currentSpeed * dt;
+    // --- Move (frame-rate independent) ---
+    position.x += velocity.x * dt;
+    position.y += velocity.y * dt;
 
     // --- Hard safety clamp inside world bounds ---
     position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
@@ -355,7 +423,14 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
 
 void EnemyInterceptor::Draw() const
 {
-    // Placeholder: orange circle — distinct from red Type 1 and cyan player
+    if (m_visual.IsReady())
+    {
+        const float angle = std::atan2(m_facing.y, m_facing.x);
+        m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE);
+        return;
+    }
+
+    // Fallback: orange circle — distinct from red Type 1 and cyan player
     DrawCircleV(position, radius, Color{ 255, 150, 50, 255 });
     DrawCircleLinesV(position, radius, Color{ 150, 70, 20, 255 });
 }
@@ -392,8 +467,9 @@ void EnemyInterceptor::ResetTo(Vector2 spawnPos)
     // Health and chase state are preserved.
     position = spawnPos;
     m_destination = spawnPos;
-    m_sideOffset = 1.0f;
-    m_cornerHolding = false;
+    m_passValid = false;
+    m_passDone = false;
+    m_follow.Reset();
 }
 
 void EnemyInterceptor::RespawnAt(Vector2 spawnPos)
@@ -402,10 +478,16 @@ void EnemyInterceptor::RespawnAt(Vector2 spawnPos)
     // and a clean AI state (re-detects immediately inside the view).
     position = spawnPos;
     m_destination = spawnPos;
-    m_sideOffset = 1.0f;
     m_isChasing = false;
     m_health = ENEMY2_MAX_HEALTH;
-    m_cornerHolding = false;
+    m_passValid = false;
+    m_passDone = false;
+    m_passTimer = 0.0f;
+    m_passSide = 1.0f;
+    m_strafeTimer = ENEMY2_STRAFE_PERIOD;
+    m_strafeSign = 1.0f;
+    m_fireTimer = InterceptorFormTuningFor(m_visualVariant).fireInterval;
+    m_follow.Reset();
 }
 
 float EnemyInterceptor::DistanceTo(Vector2 worldPos) const

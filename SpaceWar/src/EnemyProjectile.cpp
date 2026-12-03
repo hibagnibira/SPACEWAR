@@ -1,26 +1,25 @@
 // EnemyProjectile.cpp
-// Purpose: Implements projectile motion, fading trail, expiry, and hit test.
+// Purpose: Implements projectile motion, expiry, and hit test.
 
 #include "EnemyProjectile.h"
 #include "Player.h"
+#include "ProjectileSkin.h"
 #include <algorithm>
 #include <cmath>
 
 EnemyProjectile::EnemyProjectile(Vector2 spawnPos, Vector2 projVelocity, Color color,
-                                 float damage, float trailLifeScale)
+                                 float damage, const ProjectileSkin* skin,
+                                 const ProjectileSkin* impactSkin)
     : position(spawnPos)
     , velocity(projVelocity)
     , speed(std::hypot(projVelocity.x, projVelocity.y))
     , spawnPosition(spawnPos)
     , lifetimeRemaining(ENEMY_PROJ_LIFETIME)
     , distanceTraveled(0.0f)
-    , distanceSinceTrail(0.0f)
-    , m_trail{}
-    , m_trailHead(0)
-    , m_trailCount(0)
     , m_color(color)
-    , m_trailLife(ENEMY_PROJ_TRAIL_LIFE * trailLifeScale)
     , m_damage(damage)
+    , m_skin(skin)
+    , m_impactSkin(impactSkin)
 {
 }
 
@@ -35,29 +34,6 @@ void EnemyProjectile::Update(float dt, float worldWidth, float worldHeight)
 
     const float step = speed * dt;
     distanceTraveled += step;
-    distanceSinceTrail += step;
-
-    // Emit a trail point every TRAIL_SPACING pixels of travel — the trail
-    // therefore follows the actual trajectory at any projectile speed.
-    if (distanceSinceTrail >= ENEMY_PROJ_TRAIL_SPACING)
-    {
-        distanceSinceTrail -= ENEMY_PROJ_TRAIL_SPACING;
-        m_trail[m_trailHead] = { position, m_trailLife };
-        m_trailHead = (m_trailHead + 1) % ENEMY_PROJ_TRAIL_POINTS;
-        if (m_trailCount < ENEMY_PROJ_TRAIL_POINTS)
-        {
-            ++m_trailCount;
-        }
-    }
-
-    // Age all live trail points (ring order doesn't matter — all fade evenly)
-    for (int i = 0; i < ENEMY_PROJ_TRAIL_POINTS; ++i)
-    {
-        if (m_trail[i].life > 0.0f)
-        {
-            m_trail[i].life -= dt;
-        }
-    }
 
     // Shots that leave the (symmetric, effectively infinite) world are done —
     // worldWidth/worldHeight are half-extents centered on the origin.
@@ -70,22 +46,18 @@ void EnemyProjectile::Update(float dt, float worldWidth, float worldHeight)
 
 void EnemyProjectile::Draw() const
 {
-    // Fading trail: oldest-to-newest order is irrelevant; alpha & radius
-    // scale with remaining life so the tail dissolves smoothly.
-    for (int i = 0; i < ENEMY_PROJ_TRAIL_POINTS; ++i)
+    // Travelling sprite: the strip animates continuously for the whole
+    // flight (frame advances with age, loops until hit/expiry). Oriented
+    // along velocity; aspect preserved inside ProjectileSkin::Draw.
+    if (m_skin != nullptr && m_skin->IsReady())
     {
-        const TrailPoint& p = m_trail[i];
-        if (p.life <= 0.0f) continue;
-
-        const float frac = p.life / m_trailLife;
-        const float radius = ENEMY_PROJ_RADIUS * (0.4f + 0.6f * frac);
-        const unsigned char alpha = static_cast<unsigned char>(140.0f * frac);
-        DrawCircleV(p.pos, radius, Fade(m_color, alpha));
+        const float angle = std::atan2(velocity.y, velocity.x);
+        const float age = ENEMY_PROJ_LIFETIME - lifetimeRemaining;
+        m_skin->Draw(position, angle, ENEMY_PROJ_SPRITE_SIZE, WHITE, age);
+        return;
     }
 
-    // Projectile head: small plasma energy orb — soft outer glow, colored
-    // body, and a bright near-white core so it stays distinct from trail.
-    DrawCircleV(position, ENEMY_PROJ_RADIUS * 2.4f, Fade(m_color, 45));
+    // Placeholder fallback: a plain colored circle with a small bright core.
     DrawCircleV(position, ENEMY_PROJ_RADIUS, m_color);
     DrawCircleV(position, ENEMY_PROJ_RADIUS * 0.45f, Fade(WHITE, 220));
 }

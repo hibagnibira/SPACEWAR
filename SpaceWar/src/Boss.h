@@ -25,6 +25,7 @@
 #pragma once
 
 #include "raylib.h"
+#include "EnemyShipVisual.h"
 
 class Boss
 {
@@ -37,6 +38,10 @@ private:
     int currentPhase;
     bool active;
     float attackCooldown;
+    EnemyShipVisual m_visual; // Dreadnought hull + engine sprite (visual only)
+
+    // World-space width/height the boss sprite is drawn at.
+    static constexpr float BOSS_DRAW_SIZE = 200.0f;
 
 public:
     // Constructor and Destructor

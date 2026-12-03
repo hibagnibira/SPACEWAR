@@ -128,8 +128,8 @@ void Bomb::Draw() const
         return;
     }
 
-    // Flying: small glowing energy orb — soft outer glow + dark body +
-    // bright core. Clearly different silhouette from the warning circle.
+    // Flying: procedural orb placeholder. Warning circle and explosion
+    // above stay procedural either way.
     DrawCircleV(m_position, BOMB_RADIUS * 2.4f, Color{ 200, 40, 90, 45 });
     DrawCircleV(m_position, BOMB_RADIUS, Color{ 190, 35, 80, 255 });
     DrawCircleV(m_position, BOMB_RADIUS * 0.45f, Color{ 255, 200, 220, 230 });

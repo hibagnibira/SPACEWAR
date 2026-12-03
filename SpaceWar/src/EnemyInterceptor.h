@@ -1,14 +1,12 @@
 // EnemyInterceptor.h
 // Purpose: Enemy Type 2 — Front Interceptor.
 //
-// Tries to position itself AHEAD of the player's movement direction to
-// obstruct them, unlike Enemy Type 1 which chases from any direction.
-// Shares the same wander/detection/death rules as Enemy Type 1.
+// Tries to follow the player from behind like Enemy Type 1, in its own
+// lateral lane. Shares the same wander/detection/death rules as Type 1.
 //
 // Attributes:
 // - position, radius: world-space placeholder shape.
 // - m_destination: wander target (used before detection and while player dead).
-// - m_sideOffset: ±1 lateral offset for the intercept point (re-rolled on arrival).
 // - m_isChasing: latched once the enemy enters the camera view.
 //
 // Methods:
@@ -19,30 +17,18 @@
 #pragma once
 
 #include "raylib.h"
+#include "EnemyShipVisual.h"
+#include "FollowSteering.h"
 
 // ----------------------------------------------------------------------------
 // Front Interceptor Tuning
 // ----------------------------------------------------------------------------
 constexpr float ENEMY2_SPEED_NORMAL = 360.0f;        // px/s
 constexpr float ENEMY2_SPEED_PLAYER_ACCEL = 540.0f;  // px/s while player accelerates
-constexpr float ENEMY2_INTERCEPT_DISTANCE = 220.0f;  // px ahead of player to hold
-constexpr float ENEMY2_SIDE_DISTANCE = 120.0f;       // px lateral offset range
-constexpr float ENEMY2_ARRIVE_DISTANCE = 40.0f;      // px — re-roll side offset
 constexpr float ENEMY2_WANDER_ARRIVE = 24.0f;        // px — new wander destination
-constexpr float ENEMY2_CONFRONT_RANGE = 500.0f;     // px — react to direct player approach
-constexpr float ENEMY2_CONFRONT_DOT = 0.6f;         // min alignment to count as head-on
 constexpr float ENEMY2_BOUNDARY_MARGIN = 60.0f;
 constexpr float ENEMY2_BOUNDARY_STEER = 1.5f;
-constexpr float ENEMY2_CONTACT_AVOID_DISTANCE = 300.0f; // px — non-engaged enemy backs away this far
 constexpr float ENEMY2_MAX_HEALTH = 9.0f;         // HP — destroyed at 0
-
-// Corner/edge awareness: same standoff ring as Enemy Type 1.
-constexpr float ENEMY2_CORNER_MARGIN = 300.0f;
-constexpr float ENEMY2_HOLD_MIN_DIST = 100.0f;
-constexpr float ENEMY2_HOLD_PREFERRED_DIST = 140.0f;
-constexpr float ENEMY2_HOLD_MAX_DIST = 200.0f;
-constexpr float ENEMY2_HOLD_HYSTERESIS = 60.0f;
-constexpr float ENEMY2_HOLD_DRIFT_SPEED = 80.0f;
 
 // Enemy-to-enemy separation: same rules as Enemy Type 1.
 constexpr float ENEMY2_SEPARATION_MIN_DIST = 56.0f;
@@ -53,7 +39,22 @@ constexpr float ENEMY2_SEPARATION_RESOLVE_SPEED = 300.0f;
 // Ranged attack: very fast plasma orbs, one at a time, rapid fire.
 constexpr float ENEMY2_FIRE_INTERVAL = 0.55f;   // seconds between shots
 constexpr float ENEMY2_PROJ_SPEED   = 800.0f; // px/s — noticeably faster than Type 1
-constexpr float ENEMY2_PROJ_TRAIL_SCALE = 1.3f; // longer trail stays visible at speed
+
+// Type 2 form tuning (variant-indexed in EnemyInterceptor.cpp):
+//   Frigate — flanker passes; short aimed burst only after a pass completes.
+constexpr float ENEMY2_FRIGATE_FIRE_INTERVAL = 0.9f;  // s between bursts
+constexpr float ENEMY2_FLANK_SPEED    = 430.0f;      // px/s on the pass run
+constexpr float ENEMY2_FLANK_OFFSET   = 420.0f;      // px — lateral offset of pass waypoint
+constexpr float ENEMY2_PASS_BEYOND    = 350.0f;      // px — waypoint past the player
+constexpr float ENEMY2_PASS_ARRIVE    = 80.0f;       // px — waypoint reached
+constexpr float ENEMY2_PASS_TIMEOUT   = 5.0f;        // s before a pass is forced to end
+//   Fighter — loose follow with a periodic perpendicular strafe, quick shots.
+constexpr float ENEMY2_FIGHTER_FIRE_INTERVAL = 0.5f; // s between single shots
+constexpr float ENEMY2_STRAFE_AMP     = 140.0f;      // px/s lateral oscillation
+constexpr float ENEMY2_STRAFE_PERIOD  = 0.9f;        // s per strafe direction
+
+// World-space width/height the hull sprite is drawn at (visual only).
+constexpr float ENEMY2_DRAW_SIZE = 58.0f;
 
 class EnemyInterceptor
 {
@@ -64,21 +65,48 @@ private:
     Vector2 position;
     float   radius;
     Vector2 m_destination;
-    float   m_sideOffset;   // -1 or +1: which side of the player's path to hold
     bool    m_isChasing;
     float   m_health;        // HP — enemy is destroyed at 0
-    bool    m_cornerHolding; // true while holding station inside the corner distance band
     float   m_fireTimer;     // seconds until the next shot is ready
     bool    m_shotRequested; // one-frame flag: Game spawns a projectile when set
+    Vector2 m_facing;        // render-only: last movement direction (unit-ish)
+    float   m_followLane;    // lateral slot offset for the follow-behind anchor
+    EnemyShipVisual m_visual; // hull + engine sprites for the variant
+    FollowSteering m_follow;  // shared follow-behind movement state
+    int     m_visualVariant;  // active skin-table index (destruction FX lookup)
+
+    // Flanker pass state (Frigate form): a world-space flank point the ship
+    // flies through to make a pass, refreshed on arrival/timeout.
+    Vector2 m_passTarget;
+    bool    m_passValid;
+    bool    m_passDone;      // a pass just completed — gates the burst shot
+    float   m_passTimer;     // seconds until the current pass is forced to end
+    float   m_passSide;      // +1/-1 — alternates which flank the pass uses
+
+    // Evasive strafe state (Fighter form): perpendicular oscillation while
+    // following, direction flips on a fixed period.
+    float   m_strafeTimer;
+    float   m_strafeSign;
 
     void PickNewDestination(float minX, float minY, float maxX, float maxY);
 
+    // Loads the hull/engine textures for a skin-table variant index.
+    void LoadVisuals(int variant);
+
+    // Chooses the next flank waypoint for a pass (Frigate form only).
+    void PickFlankPass(Vector2 playerPos);
+
 public:
-    EnemyInterceptor(Vector2 spawnPos, float size = 20.0f);
+    // followLane: lateral offset (px) of this enemy's follow slot behind the
+    // player — keeps multiple followers from stacking on one anchor point.
+    // variant: Type 2 form index (0 Torpedo Ship, 1 Frigate, 2 Fighter) —
+    // selects hull/engine, fire cadence, and movement identity.
+    EnemyInterceptor(Vector2 spawnPos, float size = 20.0f, float followLane = 0.0f,
+                     int variant = 0);
 
     void Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 playerVelocity,
                 const Camera2D& camera, float worldWidth, float worldHeight,
-                bool playerAccelerating, bool playerDead, bool avoidContact,
+                bool playerAccelerating, bool playerDead,
                 Vector2 otherEnemyPos, bool otherEnemyActive);
     void Draw() const;
 
@@ -97,4 +125,7 @@ public:
 
     // Distance query used by Game for spawn separation (no position getter)
     float DistanceTo(Vector2 worldPos) const;
+
+    // Switches the rendered hull/engine variant (visual only).
+    void SetVisualVariant(int variant);
 };

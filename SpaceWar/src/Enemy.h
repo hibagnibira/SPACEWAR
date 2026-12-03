@@ -2,7 +2,7 @@
 // Purpose: Defines the Enemy class — a hostile spaceship.
 //
 // Milestone 2: random wandering until the enemy enters the camera's
-// visible area, then permanent chasing of the player. Movement only —
+// visible area, then permanent follow-behind of the player. Movement only —
 // shooting, health, and collision come in later milestones.
 //
 // Attributes:
@@ -18,6 +18,8 @@
 #pragma once
 
 #include "raylib.h"
+#include "EnemyShipVisual.h"
+#include "FollowSteering.h"
 
 // ----------------------------------------------------------------------------
 // Enemy Movement Tuning (Milestone 2)
@@ -27,25 +29,7 @@ constexpr float ENEMY_SPEED_PLAYER_ACCEL = 450.0f;  // px/s — while player acc
 constexpr float ENEMY_ARRIVE_DISTANCE = 24.0f;  // px — pick a new wander target
 constexpr float ENEMY_BOUNDARY_MARGIN = 60.0f;  // px — inward-steer zone at edges
 constexpr float ENEMY_BOUNDARY_STEER = 1.5f;    // inward bias strength near edges
-constexpr float ENEMY_CONTACT_AVOID_DISTANCE = 300.0f; // px — non-engaged enemy backs away this far
-constexpr float ENEMY_RETREAT_DURATION = 0.8f;  // seconds of withdrawal after making contact
 constexpr float ENEMY_MAX_HEALTH = 5.0f;         // HP — destroyed at 0
-
-// Predictive pursuit: aim at where the player WILL be, not where it is.
-// Lead = velocity * PREDICT_TIME, capped at MAX_LEAD so a fast boost
-// cannot fling the aim point across the map. Recomputed every frame, so
-// direction changes and stops are tracked immediately.
-constexpr float ENEMY_PREDICT_TIME    = 0.4f;   // seconds of velocity lookahead
-constexpr float ENEMY_PREDICT_MAX_LEAD = 300.0f;// px — hard cap on aim lead
-
-// Corner/edge awareness: when the player nears a world boundary, enemies
-// hold a standoff ring instead of charging into the unreachable corner.
-constexpr float ENEMY_CORNER_MARGIN = 300.0f;        // px — player this close to an edge triggers it
-constexpr float ENEMY_HOLD_MIN_DIST = 100.0f;        // px — never closer than this
-constexpr float ENEMY_HOLD_PREFERRED_DIST = 140.0f;  // px — ring distance enemies aim for
-constexpr float ENEMY_HOLD_MAX_DIST = 200.0f;        // px — approach allowed up to this
-constexpr float ENEMY_HOLD_HYSTERESIS = 60.0f;       // px — band exit margin prevents threshold flutter
-constexpr float ENEMY_HOLD_DRIFT_SPEED = 80.0f;      // px/s — gentle drift while holding station
 
 // Enemy-to-enemy separation: never overlap; soft steer zone + hard min gap.
 constexpr float ENEMY_SEPARATION_MIN_DIST = 56.0f;   // px — hard minimum gap (2x radius + margin)
@@ -53,10 +37,13 @@ constexpr float ENEMY_SEPARATION_SOFT_DIST = 110.0f; // px — steering bias zon
 constexpr float ENEMY_SEPARATION_STEER = 1.5f;       // repulsion bias strength
 constexpr float ENEMY_SEPARATION_RESOLVE_SPEED = 300.0f; // px/s — smooth gap correction cap
 
+// World-space width/height the hull sprite is drawn at (visual only —
+// collision still uses `radius`).
+constexpr float ENEMY_DRAW_SIZE = 60.0f;
+
 // Ranged attack: moderately fast plasma orbs, one at a time, rapid fire.
 constexpr float ENEMY_FIRE_INTERVAL = 0.8f;    // seconds between shots
 constexpr float ENEMY_PROJ_SPEED   = 640.0f;  // px/s — must catch a fleeing player
-constexpr float ENEMY_PROJ_TRAIL_SCALE = 1.0f; // trail length identity (Type 1)
 
 // Alternating targeting modes (testing phase): shots cycle through
 // ENEMY1_PREDICT_CYCLE slots; the LAST ENEMY1_PREDICT_IN_CYCLE slots of
@@ -73,6 +60,16 @@ constexpr int   ENEMY1_PREDICT_IN_CYCLE = 1;    // predictive shots per cycle
 constexpr float ENEMY1_AIM_MAX_PREDICT_TIME = 0.6f; // seconds of travel-time lead
 constexpr float ENEMY1_AIM_MAX_LEAD        = 280.0f;// px — hard cap on aim lead
 
+// ----------------------------------------------------------------------------
+// Type 1 forms (variant index = skin-table slot):
+//   0 Fighter      — follow-behind hit-and-run (existing behaviour)
+//   1 Frigate      — tight orbit around the player, controlled fire
+//   2 Torpedo Ship — wide slow sweep orbit, heavier shots
+// Movement mode + firing cadence are per-form; everything else (wander,
+// detection, separation, boundaries, aim) is shared.
+// ----------------------------------------------------------------------------
+constexpr float ENEMY1_ORBIT_SWEEP_PERIOD = 5.0f; // s between sweep direction flips
+
 class Enemy
 {
     // Grant Game access to position for mutual enemy separation (same
@@ -85,12 +82,20 @@ private:
     Vector2 m_destination;   // current random wander target
     bool    m_isChasing;     // true once the enemy has entered the camera view
     float   m_health;        // HP — enemy is destroyed at 0
-    bool    m_cornerHolding; // true while holding station inside the corner distance band
     float   m_fireTimer;     // seconds until the next shot is ready
     bool    m_shotRequested; // one-frame flag: Game spawns a projectile when set
-    float   m_retreatTimer;  // >0: withdraw from the player after making contact
     Vector2 m_shotAimPoint;  // world point the next projectile flies toward
     int     m_shotCount;     // shots fired — drives the targeting-mode cycle
+    Vector2 m_facing;        // render-only: last movement direction (unit-ish)
+    float   m_followLane;    // lateral slot offset for the follow-behind anchor
+    EnemyShipVisual m_visual; // hull + engine sprites for the variant
+    FollowSteering m_follow;  // shared follow-behind movement state
+    int     m_visualVariant;  // active skin-table index (destruction FX lookup)
+    float   m_orbitDir;       // orbit/sweep direction (+1 / -1)
+    float   m_sweepTimer;     // counts down to the next sweep flip (Torpedo)
+
+    // Loads the hull/engine textures for a skin-table variant index.
+    void LoadVisuals(int variant);
 
     // Picks a new random destination inside the given bounds
     void PickNewDestination(float minX, float minY, float maxX, float maxY);
@@ -99,12 +104,24 @@ private:
     // velocity-based predicted position, per the cycle pattern above.
     Vector2 ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) const;
 
-public:
-    Enemy(Vector2 spawnPos, float size = 20.0f);
+    // Orbit/sweep movement for the Frigate and Torpedo Ship forms: holds a
+    // ring at orbitRadius around the player while advancing the orbit
+    // direction. sweepFlip enables the periodic direction reversal
+    // (Torpedo Ship only — the Frigate holds one direction).
+    Vector2 OrbitVelocity(float dt, Vector2 playerPos, float orbitRadius,
+                          float orbitSpeedRadS, float maxSpeed, bool sweepFlip);
 
-    void Update(float dt, Vector2 playerPos, Vector2 playerVelocity, const Camera2D& camera,
-                float worldWidth, float worldHeight,
-                bool playerAccelerating, bool playerDead, bool avoidContact,
+public:
+    // followLane: lateral offset (px) of this enemy's follow slot behind the
+    // player — keeps multiple followers from stacking on one anchor point.
+    // variant: Type 1 form index (0 Fighter, 1 Frigate, 2 Torpedo Ship) —
+    // selects hull/engine, fire cadence, and movement identity.
+    Enemy(Vector2 spawnPos, float size = 20.0f, float followLane = 0.0f,
+          int variant = 0);
+
+    void Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 playerVelocity,
+                const Camera2D& camera, float worldWidth, float worldHeight,
+                bool playerAccelerating, bool playerDead,
                 Vector2 otherEnemyPos, bool otherEnemyActive);
     void Draw() const;
 
@@ -123,4 +140,7 @@ public:
 
     // Distance query used by Game for spawn separation (no position getter)
     float DistanceTo(Vector2 worldPos) const;
+
+    // Switches the rendered hull/engine variant (visual only).
+    void SetVisualVariant(int variant);
 };

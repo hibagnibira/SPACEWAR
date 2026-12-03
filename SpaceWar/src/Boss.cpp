@@ -16,7 +16,10 @@ Boss::Boss()
       active(false),
       attackCooldown(0.0f)
 {
-    // TODO: Set default boss properties.
+    // Prepare the Dreadnought visual only — boss gameplay remains a stub.
+    // TryLoadTexture resolves "assets/" then "../../assets/" prefixes.
+    m_visual.Load("enemies/enemy 1/Base/PNGs/Dreadnought Base.png",
+                  "enemies/enemy 1/Engine/PNGs/Dreadnought Engine.png");
 }
 
 Boss::~Boss()
@@ -38,6 +41,10 @@ void Boss::Update(float deltaTime)
 void Boss::Draw() const
 {
     // TODO: Render the boss sprite if active.
+    if (active && m_visual.IsReady())
+    {
+        m_visual.Draw(position, 0.0f, BOSS_DRAW_SIZE);
+    }
 }
 
 void Boss::Attack()

@@ -46,6 +46,9 @@ constexpr int   HEALING_STONE_MAX_SPAWN_ATTEMPTS  = 20;
 // Counts preserve the original local density (~500 per 432M wu²).
 constexpr int   ASTEROID_FIELD_TARGET = 80;       // maintained population
 constexpr float ASTEROID_RESPAWN_INTERVAL = 0.35f;// s between refill attempts
+// Critical health (<=10%): moderately faster refill so the field thickens
+// during the emergency — roughly 1.75x the normal attempt rate.
+constexpr float ASTEROID_RESPAWN_INTERVAL_CRITICAL = 0.20f;
 constexpr float ASTEROID_SPAWN_MAX_ATTEMPTS = 60; // placement tries per spawn
 constexpr float ASTEROID_MIN_SEPARATION_GAP = 40.0f; // px extra spacing beyond radii
 constexpr float ASTEROID_SPAWN_MIN_PLAYER_DIST = 1200.0f; // px — respawns stay far away
@@ -69,12 +72,14 @@ constexpr float ASTEROID_CONTACT_DAMAGE = 10.0f;
 constexpr float PLAYER_ASTEROID_SKIN = 0.5f;
 
 // ----------------------------------------------------------------------------
-// Critical-health meteor rain (health strictly below 10%)
+// Critical-health meteor rain (health at or below 10%)
 // ----------------------------------------------------------------------------
 // Falling rocks spawn above the camera's visible area and drop vertically
 // through it. They reuse the normal Asteroid class/pipeline (flagged
 // isMeteor), so collisions, destruction, and explosions all work unchanged.
-constexpr float RAIN_HEALTH_THRESHOLD   = 10.0f; // strictly below -> active
+// The threshold matches the critical-health suppression state (<= 10%) so
+// the rain never has a gap at exactly 10% health.
+constexpr float RAIN_HEALTH_THRESHOLD   = 10.0f; // at or below -> active
 constexpr float RAIN_SPAWN_INTERVAL_MIN = 0.45f; // s between spawn attempts
 constexpr float RAIN_SPAWN_INTERVAL_MAX = 0.90f;
 constexpr int   RAIN_MAX_METEORS        = 12;   // live meteor cap
@@ -135,7 +140,8 @@ constexpr float SHAKE_BOMB    = 2.5f;  // bomb blast reaching the player
 constexpr float SHAKE_MAX     = 5.0f;  // overlap ceiling: events can't stack past this
 constexpr float SHAKE_DECAY   = 6.0f;  // exponential decay rate (~0.35s tail)
 
-// Contact damage dealt by enemies (matches prototype: enemy contact = 10%)
+// Contact damage dealt when an enemy physically touches the player
+// (accidental contact only — never a movement objective).
 constexpr float ENEMY_CONTACT_DAMAGE = 10.0f;
 
 // Enemy projectile damage per source type + visual identity (enemy colors)
@@ -146,6 +152,29 @@ constexpr float ENEMY2_PROJ_DAMAGE = 5.0f;
 // radius and warning timing it shares with the blast visuals.
 constexpr Color ENEMY1_PROJ_COLOR = { 230, 60, 60, 255 };   // Type 1 red
 constexpr Color ENEMY2_PROJ_COLOR = { 255, 150, 50, 255 };  // Type 2 orange
+
+// Type 1 form projectile identities: the Frigate fires controlled shots on
+// a slightly slower cadence; the Torpedo Ship lobs slower, heavier
+// projectiles in a two-shot sequence.
+constexpr float FRIGATE_PROJ_SPEED  = 600.0f;
+constexpr float FRIGATE_PROJ_DAMAGE = 2.0f;
+constexpr Color FRIGATE_PROJ_COLOR  = { 90, 190, 255, 255 };  // Frigate cyan
+constexpr float TORPEDO_PROJ_SPEED  = 400.0f;   // slower shot...
+constexpr float TORPEDO_PROJ_DAMAGE = 4.0f;     // ...but heavier hit
+constexpr Color TORPEDO_PROJ_COLOR  = { 255, 140, 60, 255 }; // Torpedo amber
+constexpr float TORPEDO_SECOND_SHOT_DELAY = 0.18f; // s between the pair
+
+// Type 2 form projectile identities: the Frigate fires a short aimed burst
+// after each flank pass; the Fighter fires quick single shots while
+// weaving. Both use the faster Type 2 projectile class.
+constexpr float T2FRIGATE_PROJ_SPEED    = 700.0f;
+constexpr float T2FRIGATE_PROJ_DAMAGE   = 3.0f;
+constexpr Color T2FRIGATE_PROJ_COLOR    = { 80, 220, 190, 255 };  // Frigate teal
+constexpr int   T2FRIGATE_BURST_COUNT   = 3;
+constexpr float T2_BURST_STAGGER = 0.12f;   // s between burst shots
+constexpr float T2FIGHTER_PROJ_SPEED    = 780.0f;
+constexpr float T2FIGHTER_PROJ_DAMAGE   = 4.0f;
+constexpr Color T2FIGHTER_PROJ_COLOR    = { 255, 110, 160, 255 }; // Fighter rose
 
 // ----------------------------------------------------------------------------
 // Enemy (re)spawn positioning — random spots inside the visible camera area
@@ -178,6 +207,17 @@ constexpr float ENEMY_ACTIVATION_DELAY = 1.0f;  // seconds enemies wait before p
 constexpr int ENEMY1_KILL_SCORE = 100;
 constexpr int ENEMY2_KILL_SCORE = 200;
 constexpr int ENEMY3_KILL_SCORE = 300; // Bomber: substantial bonus, above Types 1/2
+
+// ----------------------------------------------------------------------------
+// Critical-health enemy suppression: while the player is at/below
+// CRITICAL_HEALTH_THRESHOLD, every enemy retreats outside the camera view,
+// cannot fire, and cannot respawn. After health rises above the threshold,
+// enemies stay suppressed for ENEMY_RECOVERY_DELAY seconds of continuous
+// good health before normal AI resumes.
+// ----------------------------------------------------------------------------
+constexpr float ENEMY_RETREAT_SPEED   = 450.0f; // px/s — purposeful fallback
+constexpr float ENEMY_RETREAT_MARGIN  = 100.0f; // px — clearance beyond view edge
+constexpr float ENEMY_RECOVERY_DELAY  = 3.0f;   // seconds above threshold required
 
 namespace
 {
@@ -219,20 +259,47 @@ Game::Game(int screenWidth, int screenHeight)
     , m_blackHoleFlashTimer(0.0f)
     , m_cosmicGatherTimer(0.0f)
     , m_healGlowTimer(0.0f)
-    , m_testEnemy({ 1300.0f, 620.0f })  // just above initial view, inside world
-    , m_testEnemy2({ 1050.0f, 1150.0f }) // inside world, away from player spawn
+    , m_testEnemy({ 1300.0f, 620.0f }, 20.0f, -FOLLOW_LANE_SEPARATION)  // follow slot, port side
+    , m_frigate({ 1750.0f, 850.0f }, 20.0f, 0.0f, 1)   // Type 1 Frigate (orbit form)
+    , m_torpedoShip({ 850.0f, 1350.0f }, 20.0f, 0.0f, 2) // Type 1 Torpedo (sweep form)
+    , m_testEnemy2({ 1050.0f, 1150.0f }, 20.0f, FOLLOW_LANE_SEPARATION, 0)  // Type 2 Torpedo Ship
+    , m_enemy2Frigate({ 1500.0f, 900.0f }, 20.0f, 0.0f, 1)   // Type 2 Frigate (flank passes)
+    , m_enemy2Fighter({ 700.0f, 1500.0f }, 20.0f, -2.0f * FOLLOW_LANE_SEPARATION, 2) // Type 2 Fighter (strafe)
     , m_bomber({ 500.0f, 350.0f })       // upper-left world area, far from player
-    , m_contactOwner(0)
     , m_enemy1Enabled(true)
+    , m_frigateEnabled(true)
+    , m_torpedoEnabled(true)
     , m_enemy2Enabled(true)
+    , m_enemy2FrigateEnabled(true)
+    , m_enemy2FighterEnabled(true)
     , m_enemyActivateTimer(0.0f)
     , m_enemy1RespawnTimer(ENEMY_RESPAWN_DELAY)
+    , m_frigateRespawnTimer(ENEMY_RESPAWN_DELAY)
+    , m_torpedoRespawnTimer(ENEMY_RESPAWN_DELAY)
     , m_enemy2RespawnTimer(ENEMY_RESPAWN_DELAY)
+    , m_enemy2FrigateRespawnTimer(ENEMY_RESPAWN_DELAY)
+    , m_enemy2FighterRespawnTimer(ENEMY_RESPAWN_DELAY)
     , m_bomberRespawnTimer(BOMBER_RESPAWN_DELAY)
     , m_score(0)
     , m_t1Kills(0)
     , m_t2Kills(0)
 {
+    // Ansimuz "Warped Shooting FX" strips — the sheet IS the projectile:
+    // it animates continuously during flight. Impact bursts play once at
+    // the collision point. Paths resolve "assets/" then "../../assets/".
+    m_projSkinType1.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/charged/spritesheet.png", 6);
+    m_projSkinType2.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/crossed/spritesheet.png", 6);
+    m_impactSkinType1.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/Hits-2/spritesheet.png", 7);
+    m_impactSkinType2.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/hits-4/spritesheet.png", 7);
+    m_projSkinFrigate.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/Pulse/spritesheet.png", 4);
+    m_impactSkinFrigate.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/hits-1/spritesheet.png", 5);
+    m_projSkinTorpedo.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/spark/spritesheet.png", 5);
+    m_impactSkinTorpedo.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/Hits-6/spritesheet.png", 7);
+    m_projSkinT2Frigate.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/waveform/spritesheet.png", 4);
+    m_impactSkinT2Frigate.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/Hits-5/spritesheet.png", 7);
+    m_projSkinT2Fighter.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/Bolt/spritesheet.png", 4);
+    m_impactSkinT2Fighter.Load("Warped shooting fx files/Warped shooting fx files/Assets/Pixelart/hits/Hits-3/spritesheet.png", 5);
+
     // Starfield is chunk-generated at draw time (infinite world) — no
     // stored positions, nothing to seed here.
 }
@@ -346,6 +413,10 @@ void Game::Update(float dt)
     // 3b5. Cosmic gathering motes (black-hole teleport only)
     UpdateCosmicGather(dt);
 
+    // 3b6. Critical-health suppression: decides whether enemies are held
+    // outside the camera view this frame (retreat + 3s recovery hold).
+    UpdateEnemySuppression(dt);
+
     // 3c. Activation delay: at game start and after player respawn, enemies
     // hold position inside the view for ENEMY_ACTIVATION_DELAY seconds
     // before their AI pursuit begins. Bullet hits still work during this.
@@ -353,21 +424,59 @@ void Game::Update(float dt)
     {
         m_enemyActivateTimer -= dt;
     }
+    else if (m_enemiesSuppressed)
+    {
+        // Critical health / recovery hold: enemy AI is fully suspended for
+        // EVERY implemented form (Type 1 Fighter/Frigate/Torpedo, Type 2
+        // Torpedo/Frigate/Fighter) — Update() never runs, so no fire flag
+        // can be set and no new attack can launch. Enemies are smoothly
+        // pushed outside the camera view instead.
+        UpdateEnemyRetreat(dt);
+    }
     else
     {
-        // Exclusive contact engagement: the enemy NOT owning contact must
-        // keep a safe distance from the player this frame.
-        const bool enemyAvoids  = (m_contactOwner == 2);
-        const bool interAvoids  = (m_contactOwner == 1);
-
-        // 3d. Update test enemy (wander -> chase; destroyed enemies stay inert)
+        // 3d. Update test enemy (wander -> follow-behind; destroyed enemies stay inert)
         // Disabled enemies are skipped entirely — frozen, silent, harmless.
+        const Vector2 playerFacing = { std::cos(m_player.m_rotation), std::sin(m_player.m_rotation) };
+
+        // Nearest-neighbour separation: with seven hunters alive, giving each
+        // ship "the other enemy" isn't enough — every ship steers away from
+        // its CLOSEST living sibling so they can't stack into one sprite.
+        // Positions are last frame's (one frame stale — fine for a soft bias).
+        const Vector2 sepPos[6] = { m_testEnemy.position, m_frigate.position,
+                                    m_torpedoShip.position, m_testEnemy2.position,
+                                    m_enemy2Frigate.position, m_enemy2Fighter.position };
+        const bool sepLive[6] = {
+            m_enemy1Enabled && !m_testEnemy.IsDestroyed(),
+            m_frigateEnabled && !m_frigate.IsDestroyed(),
+            m_torpedoEnabled && !m_torpedoShip.IsDestroyed(),
+            m_enemy2Enabled && !m_testEnemy2.IsDestroyed(),
+            m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed(),
+            m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed() };
+        Vector2 sepTarget{ 0.0f, 0.0f };
+        auto nearestOther = [&](int self, Vector2 selfPos, Vector2& outPos) -> bool
+        {
+            float best = 1.0e9f;
+            bool found = false;
+            outPos = { 0.0f, 0.0f };
+            for (int i = 0; i < 6; ++i)
+            {
+                if (i == self || !sepLive[i]) continue;
+                const float d = std::hypot(sepPos[i].x - selfPos.x,
+                                           sepPos[i].y - selfPos.y);
+                if (d < best) { best = d; outPos = sepPos[i]; found = true; }
+            }
+            return found;
+        };
+        bool sepActive = false;
+
         if (m_enemy1Enabled && !m_testEnemy.IsDestroyed())
         {
-            m_testEnemy.Update(dt, m_player.m_position, m_player.m_velocity, m_camera,
+            sepActive = nearestOther(0, m_testEnemy.position, sepTarget);
+            m_testEnemy.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
                                WORLD_EXTENT, WORLD_EXTENT,
-                               m_player.m_isAccelerating, m_player.m_isDead, enemyAvoids,
-                               m_testEnemy2.position, m_enemy2Enabled && !m_testEnemy2.IsDestroyed());
+                               m_player.m_isAccelerating, m_player.m_isDead,
+                               sepTarget, sepActive);
 
             // Enemy Type 1 firing: one plasma orb per shot. The enemy picks
             // the aim point (alternating current-position / predictive);
@@ -375,33 +484,61 @@ void Game::Update(float dt)
             if (m_testEnemy.m_shotRequested)
             {
                 m_testEnemy.m_shotRequested = false;
-                const float fdx = m_testEnemy.m_shotAimPoint.x - m_testEnemy.position.x;
-                const float fdy = m_testEnemy.m_shotAimPoint.y - m_testEnemy.position.y;
-                const float flen = std::hypot(fdx, fdy);
-                if (flen > 1.0f)
-                {
-                    const Vector2 dir = { fdx / flen, fdy / flen };
-                    const Vector2 spawnPos = { m_testEnemy.position.x + dir.x * 24.0f,
-                                               m_testEnemy.position.y + dir.y * 24.0f };
-                    const Vector2 velocity = { dir.x * ENEMY_PROJ_SPEED, dir.y * ENEMY_PROJ_SPEED };
-                    m_enemyProjectiles.emplace_back(spawnPos, velocity,
-                                                    ENEMY1_PROJ_COLOR, ENEMY1_PROJ_DAMAGE,
-                                                    ENEMY_PROJ_TRAIL_SCALE);
-                }
+                FireEnemyProjectile(m_testEnemy, &m_projSkinType1, &m_impactSkinType1,
+                                    ENEMY_PROJ_SPEED, ENEMY1_PROJ_DAMAGE,
+                                    ENEMY1_PROJ_COLOR, 0.0f);
             }
         }
 
-        // 3e. Update front interceptor (intercept ahead of player; same rules)
-        const Vector2 playerFacing = { std::cos(m_player.m_rotation), std::sin(m_player.m_rotation) };
+        // 3d2. Frigate (Type 1 orbit form): same fire path, own cadence
+        // (0.9s, set inside Enemy) and Pulse/Hits-1 strips.
+        if (m_frigateEnabled && !m_frigate.IsDestroyed())
+        {
+            sepActive = nearestOther(1, m_frigate.position, sepTarget);
+            m_frigate.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
+                             WORLD_EXTENT, WORLD_EXTENT,
+                             m_player.m_isAccelerating, m_player.m_isDead,
+                             sepTarget, sepActive);
+
+            if (m_frigate.m_shotRequested)
+            {
+                m_frigate.m_shotRequested = false;
+                FireEnemyProjectile(m_frigate, &m_projSkinFrigate, &m_impactSkinFrigate,
+                                    FRIGATE_PROJ_SPEED, FRIGATE_PROJ_DAMAGE,
+                                    FRIGATE_PROJ_COLOR, 0.0f);
+            }
+        }
+
+        // 3d3. Torpedo Ship (Type 1 sweep form): heavier shots fired as a
+        // two-shot sequence — the second projectile is queued briefly.
+        if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed())
+        {
+            sepActive = nearestOther(2, m_torpedoShip.position, sepTarget);
+            m_torpedoShip.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
+                                 WORLD_EXTENT, WORLD_EXTENT,
+                                 m_player.m_isAccelerating, m_player.m_isDead,
+                                 sepTarget, sepActive);
+
+            if (m_torpedoShip.m_shotRequested)
+            {
+                m_torpedoShip.m_shotRequested = false;
+                FireEnemyProjectile(m_torpedoShip, &m_projSkinTorpedo, &m_impactSkinTorpedo,
+                                    TORPEDO_PROJ_SPEED, TORPEDO_PROJ_DAMAGE,
+                                    TORPEDO_PROJ_COLOR, TORPEDO_SECOND_SHOT_DELAY);
+            }
+        }
+
+        // 3e. Update front interceptor (same follow-behind rules as Type 1)
         if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed())
         {
+            sepActive = nearestOther(3, m_testEnemy2.position, sepTarget);
             m_testEnemy2.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
                                 WORLD_EXTENT, WORLD_EXTENT,
-                                m_player.m_isAccelerating, m_player.m_isDead, interAvoids,
-                                m_testEnemy.position, m_enemy1Enabled && !m_testEnemy.IsDestroyed());
+                                m_player.m_isAccelerating, m_player.m_isDead,
+                                sepTarget, sepActive);
 
-            // Enemy Type 2 firing: one plasma orb per shot, faster than
-            // Type 1 with a longer-lived trail for high-speed readability.
+            // Enemy Type 2 firing: one shot per cooldown, faster than
+            // Type 1.
             if (m_testEnemy2.m_shotRequested)
             {
                 m_testEnemy2.m_shotRequested = false;
@@ -416,37 +553,100 @@ void Game::Update(float dt)
                     const Vector2 velocity = { dir.x * ENEMY2_PROJ_SPEED, dir.y * ENEMY2_PROJ_SPEED };
                     m_enemyProjectiles.emplace_back(spawnPos, velocity,
                                                     ENEMY2_PROJ_COLOR, ENEMY2_PROJ_DAMAGE,
-                                                    ENEMY2_PROJ_TRAIL_SCALE);
+                                                    &m_projSkinType2, &m_impactSkinType2);
                 }
             }
         }
 
-        // 3f. Contact engagement ownership + contact damage for both enemies
-        UpdateEnemyContacts();
+        // 3e2. Type 2 Frigate (flanker): burst fire is gated inside the
+        // enemy until a flank pass completes; Game launches shot + staggered
+        // follow-ups through the pending-shot queue.
+        if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed())
+        {
+            sepActive = nearestOther(4, m_enemy2Frigate.position, sepTarget);
+            m_enemy2Frigate.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
+                                   WORLD_EXTENT, WORLD_EXTENT,
+                                   m_player.m_isAccelerating, m_player.m_isDead,
+                                   sepTarget, sepActive);
+
+            if (m_enemy2Frigate.m_shotRequested)
+            {
+                m_enemy2Frigate.m_shotRequested = false;
+                FireInterceptorProjectile(m_enemy2Frigate,
+                                          &m_projSkinT2Frigate, &m_impactSkinT2Frigate,
+                                          T2FRIGATE_PROJ_SPEED, T2FRIGATE_PROJ_DAMAGE,
+                                          T2FRIGATE_PROJ_COLOR, T2FRIGATE_BURST_COUNT);
+            }
+        }
+
+        // 3e3. Type 2 Fighter (evasive pursuer): quick single shots while
+        // weaving on a loose follow — same fast projectile class.
+        if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed())
+        {
+            sepActive = nearestOther(5, m_enemy2Fighter.position, sepTarget);
+            m_enemy2Fighter.Update(dt, m_player.m_position, playerFacing, m_player.m_velocity, m_camera,
+                                   WORLD_EXTENT, WORLD_EXTENT,
+                                   m_player.m_isAccelerating, m_player.m_isDead,
+                                   sepTarget, sepActive);
+
+            if (m_enemy2Fighter.m_shotRequested)
+            {
+                m_enemy2Fighter.m_shotRequested = false;
+                FireInterceptorProjectile(m_enemy2Fighter,
+                                          &m_projSkinT2Fighter, &m_impactSkinT2Fighter,
+                                          T2FIGHTER_PROJ_SPEED, T2FIGHTER_PROJ_DAMAGE,
+                                          T2FIGHTER_PROJ_COLOR, 1);
+            }
+        }
+
     }
 
-    // 3g. Respawn destroyed enemies after ENEMY_RESPAWN_DELAY seconds
-    UpdateEnemyRespawns(dt);
+    // 3f. Accidental enemy-player contact: damage + instant explosion.
+    // Runs every frame — including the AI activation window — so a ship
+    // touching the player can never "pause" mid-contact waiting for the
+    // delay to expire. Its own guards still skip dead/warping/suppressed.
+    CheckEnemyPlayerContacts();
 
-    // 3g2. Bomber respawn after BOMBER_RESPAWN_DELAY seconds
-    UpdateBomberRespawn(dt);
+    // 3g. Respawn destroyed enemies after ENEMY_RESPAWN_DELAY seconds —
+    // suspended while enemies are suppressed so nothing re-enters view.
+    if (!m_enemiesSuppressed)
+    {
+        UpdateEnemyRespawns(dt);
+
+        // 3g2. Bomber respawn after BOMBER_RESPAWN_DELAY seconds
+        UpdateBomberRespawn(dt);
+    }
 
     // 3g3. Bomber bombs: fly, warn, explode, then finish safely
     UpdateBombs(dt);
 
-    // 3h. Enemy projectiles: move, trail, expire, and damage the player
+    // 3h. Enemy projectiles: move, expire, and damage the player
     UpdateEnemyProjectiles(dt);
+    UpdateProjectileImpacts(dt);
+
+    // Queued follow-up shots (Torpedo second shot, Frigate burst) also hold
+    // during suppression — no new projectiles may launch in the safe period.
+    // Timers freeze rather than expire, so a partially-fired burst simply
+    // resumes after the recovery delay.
+    if (!m_enemiesSuppressed)
+    {
+        UpdatePendingShots(dt);
+    }
 
     // 3i. Bomber: always-active slow wander — no camera/activation gating,
     // no chasing; it functions anywhere in the world, even off-screen.
-    m_bomber.Update(dt, m_player.m_position, WORLD_EXTENT, WORLD_EXTENT,
-                    m_player.m_isDead);
+    // Suspended during critical-health suppression (retreat instead).
+    if (!m_enemiesSuppressed)
+    {
+        m_bomber.Update(dt, m_player.m_position, WORLD_EXTENT, WORLD_EXTENT,
+                        m_player.m_isDead);
+    }
 
     // 3i2. Bomber attack: the Bomber flags a launch; Game computes a target
     // clamped inside the VISIBLE camera area ∩ world bounds and spawns the
     // Bomb. The bomb then lives independently in m_bombs — destroying the
     // Bomber never affects an in-flight bomb.
-    if (!m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
+    if (!m_enemiesSuppressed && !m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
     {
         m_bomber.m_bombRequested = false;
 
@@ -479,8 +679,6 @@ void Game::Update(float dt)
         if (!m_enemy1Enabled)
         {
             m_testEnemy.m_shotRequested = false;
-            m_testEnemy.m_retreatTimer = 0.0f;
-            if (m_contactOwner == 1) m_contactOwner = 0;
         }
     }
     if (IsKeyPressed(KEY_TWO))
@@ -489,7 +687,52 @@ void Game::Update(float dt)
         if (!m_enemy2Enabled)
         {
             m_testEnemy2.m_shotRequested = false;
-            if (m_contactOwner == 2) m_contactOwner = 0;
+        }
+    }
+
+    // Type 1 form toggles: 7 = Frigate, 8 = Torpedo Ship. Disabling also
+    // cancels that form's queued delayed shots so nothing fires after.
+    if (IsKeyPressed(KEY_SEVEN))
+    {
+        m_frigateEnabled = !m_frigateEnabled;
+        if (!m_frigateEnabled)
+        {
+            m_frigate.m_shotRequested = false;
+        }
+    }
+    if (IsKeyPressed(KEY_EIGHT))
+    {
+        m_torpedoEnabled = !m_torpedoEnabled;
+        if (!m_torpedoEnabled)
+        {
+            m_torpedoShip.m_shotRequested = false;
+            m_pendingShots.erase(std::remove_if(m_pendingShots.begin(),
+                m_pendingShots.end(),
+                [](const PendingEnemyShot& s) { return s.form == 2; }),
+                m_pendingShots.end());
+        }
+    }
+
+    // Type 2 form toggles: 9 = Frigate, 0 = Fighter. Disabling also clears
+    // the transient shot flag and cancels that form's queued burst shots.
+    if (IsKeyPressed(KEY_NINE))
+    {
+        m_enemy2FrigateEnabled = !m_enemy2FrigateEnabled;
+        if (!m_enemy2FrigateEnabled)
+        {
+            m_enemy2Frigate.m_shotRequested = false;
+            m_pendingShots.erase(std::remove_if(m_pendingShots.begin(),
+                m_pendingShots.end(),
+                [](const PendingEnemyShot& s) { return s.form == 11; }),
+                m_pendingShots.end());
+        }
+    }
+    if (IsKeyPressed(KEY_ZERO))
+    {
+        m_enemy2FighterEnabled = !m_enemy2FighterEnabled;
+        if (!m_enemy2FighterEnabled)
+        {
+            m_enemy2Fighter.m_shotRequested = false;
         }
     }
 
@@ -499,24 +742,18 @@ void Game::Update(float dt)
         m_player.TakeDamage(DEBUG_DAMAGE_AMOUNT);
     }
 
-    // Galaxy transportation: T starts the warp once — blocked while a
-    // sequence is running or while the player is dead.
-    if (IsKeyPressed(KEY_T) && !m_player.m_isDead && m_transportTimer <= 0.0f)
-    {
-        m_transportTimer = TRANSPORT_DURATION;
-        m_transportRelocated = false;
-        AddCameraShake(2.0f); // subtle kick as the jump engages
-    }
+    // Galaxy transportation: the T-key warp trigger is disabled — travel
+    // now happens exclusively through galaxy portals (CheckBlackHoleContact).
+    // The warp sequence itself (UpdateTransport/DrawTransportWarp) is left
+    // intact; m_transportTimer simply never starts.
 
     // Temporary respawn: R only works while the player is dead (single press)
     if (m_player.m_isDead && IsKeyPressed(KEY_R))
     {
         m_player.Respawn(m_camera);
-        // Reposition both enemies inside the (incoming) camera view,
-        // release any stale contact engagement, and restart the
-        // activation delay before they resume pursuing.
+        // Reposition both enemies inside the (incoming) camera view and
+        // restart the activation delay before they resume following.
         RepositionEnemiesInView();
-        m_contactOwner = 0;
         m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
     }
 
@@ -912,6 +1149,7 @@ void Game::Draw()
     DrawAsteroidDebris();
     DrawAsteroidBlasts();
     DrawAsteroidExplosions();
+    DrawEnemyExplosions();
 
     // Healing glow behind the ship (GameFX.cpp)
     DrawHealGlow();
@@ -946,10 +1184,30 @@ void Game::Draw()
         m_testEnemy.Draw();
     }
 
+    // Type 1 forms: Frigate + Torpedo Ship
+    if (m_frigateEnabled && !m_frigate.IsDestroyed())
+    {
+        m_frigate.Draw();
+    }
+    if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed())
+    {
+        m_torpedoShip.Draw();
+    }
+
     // Front interceptor (orange placeholder)
     if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed())
     {
         m_testEnemy2.Draw();
+    }
+
+    // Type 2 forms: Frigate + Fighter
+    if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed())
+    {
+        m_enemy2Frigate.Draw();
+    }
+    if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed())
+    {
+        m_enemy2Fighter.Draw();
     }
 
     // Bomber (purple triangle placeholder)
@@ -958,10 +1216,16 @@ void Game::Draw()
         m_bomber.Draw();
     }
 
-    // Enemy projectiles (world space — trails + heads)
+    // Enemy projectiles (world space — animated sprites)
     for (const EnemyProjectile& proj : m_enemyProjectiles)
     {
         proj.Draw();
+    }
+
+    // Projectile impact bursts (world space — one-shot hit animations)
+    for (const ProjectileImpact& impact : m_projImpacts)
+    {
+        impact.Draw();
     }
 
     // Bomber bombs (world space — glowing orbs in flight)
@@ -1012,18 +1276,30 @@ void Game::Draw()
         DrawText("R                - Respawn (temporary)",   20, 376, 14, YELLOW);
     }
 
-    // Enemy Type 1/2 runtime toggles + live state (updates on key press)
-    DrawText("1                 - Toggle Enemy Type 1",      20, 394, 14, GRAY);
-    DrawText(TextFormat("Type 1: %s", m_enemy1Enabled ? "ENABLED" : "DISABLED"),
+    // Enemy Type 1 forms + Type 2 runtime toggles + live state
+    DrawText("1                 - Toggle Fighter (Type 1)", 20, 394, 14, GRAY);
+    DrawText(TextFormat("Fighter: %s", m_enemy1Enabled ? "ENABLED" : "DISABLED"),
              20, 410, 14, m_enemy1Enabled ? GREEN : RED);
-    DrawText("2                 - Toggle Enemy Type 2",      20, 428, 14, GRAY);
-    DrawText(TextFormat("Type 2: %s", m_enemy2Enabled ? "ENABLED" : "DISABLED"),
-             20, 444, 14, m_enemy2Enabled ? GREEN : RED);
-    DrawText("E                 - Front + Side Shield",      20, 462, 14, GRAY);
-    DrawText("3                 - AutoCannon",              20, 480, 14, GRAY);
-    DrawText("4                 - BigSpaceGun",             20, 498, 14, GRAY);
-    DrawText("5                 - Rocket",                  20, 516, 14, GRAY);
-    DrawText("6                 - Zapper",                  20, 534, 14, GRAY);
+    DrawText("7                 - Toggle Frigate (Type 1)", 20, 428, 14, GRAY);
+    DrawText(TextFormat("Frigate: %s", m_frigateEnabled ? "ENABLED" : "DISABLED"),
+             20, 444, 14, m_frigateEnabled ? GREEN : RED);
+    DrawText("8                 - Toggle Torpedo (Type 1)", 20, 462, 14, GRAY);
+    DrawText(TextFormat("Torpedo: %s", m_torpedoEnabled ? "ENABLED" : "DISABLED"),
+             20, 478, 14, m_torpedoEnabled ? GREEN : RED);
+    DrawText("2                 - Toggle Torpedo (Type 2)", 20, 496, 14, GRAY);
+    DrawText(TextFormat("Type 2 Torpedo: %s", m_enemy2Enabled ? "ENABLED" : "DISABLED"),
+             20, 512, 14, m_enemy2Enabled ? GREEN : RED);
+    DrawText("9                 - Toggle Frigate (Type 2)", 20, 530, 14, GRAY);
+    DrawText(TextFormat("T2 Frigate: %s", m_enemy2FrigateEnabled ? "ENABLED" : "DISABLED"),
+             20, 546, 14, m_enemy2FrigateEnabled ? GREEN : RED);
+    DrawText("0                 - Toggle Fighter (Type 2)", 20, 564, 14, GRAY);
+    DrawText(TextFormat("T2 Fighter: %s", m_enemy2FighterEnabled ? "ENABLED" : "DISABLED"),
+             20, 580, 14, m_enemy2FighterEnabled ? GREEN : RED);
+    DrawText("E                 - Front + Side Shield",      20, 598, 14, GRAY);
+    DrawText("3                 - AutoCannon",              20, 616, 14, GRAY);
+    DrawText("4                 - BigSpaceGun",             20, 634, 14, GRAY);
+    DrawText("5                 - Rocket",                  20, 652, 14, GRAY);
+    DrawText("6                 - Zapper",                  20, 670, 14, GRAY);
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
@@ -1144,77 +1420,180 @@ void Game::RepositionEnemiesInView()
         m_testEnemy.ResetTo(pos);
         used.push_back(pos);
     }
+    if (m_frigateEnabled && !m_frigate.IsDestroyed() &&
+        TryFindEnemySpawnPos(viewCenter, used, pos))
+    {
+        m_frigate.ResetTo(pos);
+        used.push_back(pos);
+    }
+    if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed() &&
+        TryFindEnemySpawnPos(viewCenter, used, pos))
+    {
+        m_torpedoShip.ResetTo(pos);
+        used.push_back(pos);
+    }
     if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed() &&
         TryFindEnemySpawnPos(viewCenter, used, pos))
     {
         m_testEnemy2.ResetTo(pos);
         used.push_back(pos);
     }
+    if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed() &&
+        TryFindEnemySpawnPos(viewCenter, used, pos))
+    {
+        m_enemy2Frigate.ResetTo(pos);
+        used.push_back(pos);
+    }
+    if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed() &&
+        TryFindEnemySpawnPos(viewCenter, used, pos))
+    {
+        m_enemy2Fighter.ResetTo(pos);
+        used.push_back(pos);
+    }
 }
 
 // ----------------------------------------------------------------------------
-// Exclusive Contact Engagement + Contact Damage
+// Enemy-Player Accidental Contact
 // ----------------------------------------------------------------------------
-
-void Game::UpdateEnemyContacts()
+// Contact is a CONSEQUENCE, not a movement objective: the follow-behind AI
+// steers around the player's separation boundary, so a touch means the
+// avoidance was beaten. On contact the player takes damage once through the
+// normal shield-aware damage path (any active shield that blocks the ram
+// direction prevents it — including the stone bubble's 360-degree cover)
+// and the enemy detonates immediately via the shared explosion strips.
+// The !IsDestroyed() guard makes registration single-shot — a destroyed
+// enemy can never damage again, and the respawn timer brings a fresh one
+// later like any other kill.
+// ----------------------------------------------------------------------------
+void Game::CheckEnemyPlayerContacts()
 {
-    if (m_player.m_isDead || m_transportTimer > 0.0f)
+    if (m_player.m_isDead || m_transportTimer > 0.0f || m_enemiesSuppressed)
     {
-        m_contactOwner = 0; // release lock while dead or warping
         return;
     }
 
-    // Destroyed or runtime-disabled enemies cannot touch the player or
-    // hold the engagement (a disabled enemy also releases ownership).
-    const bool touch1 = m_enemy1Enabled && !m_testEnemy.IsDestroyed() &&
-        m_testEnemy.Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
-    const bool touch2 = m_enemy2Enabled && !m_testEnemy2.IsDestroyed() &&
-        m_testEnemy2.Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
-
-    // Acquire: first toucher wins when nobody owns contact
-    if (m_contactOwner == 0)
+    if (m_enemy1Enabled && !m_testEnemy.IsDestroyed() &&
+        m_testEnemy.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
     {
-        if (touch1)
-        {
-            m_contactOwner = 1;
-        }
-        else if (touch2)
-        {
-            m_contactOwner = 2;
-        }
-    }
-    // Release: owner stopped touching -> engagement ends
-    else if ((m_contactOwner == 1 && !touch1) ||
-             (m_contactOwner == 2 && !touch2))
-    {
-        m_contactOwner = 0;
-    }
-
-    // Contact damage through the player's general damage path
-    // (invulnerability prevents multi-hit during the same overlap).
-    // Shields are consulted first: the threat direction is enemy->player,
-    // so a ram from the covered front/side arcs is absorbed while rear
-    // contact still damages. Type 1 also gets a post-contact retreat flag
-    // so it withdraws after the bump instead of parking on the player —
-    // matching Type 2's transient-contact behavior.
-    if (touch1)
-    {
-        m_testEnemy.m_retreatTimer = ENEMY_RETREAT_DURATION;
-        const Vector2 ramDir1 = { m_player.m_position.x - m_testEnemy.position.x,
-                                  m_player.m_position.y - m_testEnemy.position.y };
-        if (!m_player.ShieldBlocksThreat(ramDir1))
+        const Vector2 ramDir = { m_player.m_position.x - m_testEnemy.position.x,
+                                 m_player.m_position.y - m_testEnemy.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
         {
             m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
         }
+        SpawnEnemyExplosion(m_testEnemy.position, 1, m_testEnemy.m_visualVariant,
+                            ENEMY_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_testEnemy.TakeDamage(ENEMY_MAX_HEALTH);
+        m_score += ENEMY1_KILL_SCORE;
+        ++m_t1Kills;
     }
-    if (touch2)
+
+    // Frigate / Torpedo Ship contacts: identical rule — shield-aware
+    // damage once, then the hull-matched destruction strip via variant.
+    if (m_frigateEnabled && !m_frigate.IsDestroyed() &&
+        m_frigate.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
     {
-        const Vector2 ramDir2 = { m_player.m_position.x - m_testEnemy2.position.x,
-                                  m_player.m_position.y - m_testEnemy2.position.y };
-        if (!m_player.ShieldBlocksThreat(ramDir2))
+        const Vector2 ramDir = { m_player.m_position.x - m_frigate.position.x,
+                                 m_player.m_position.y - m_frigate.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
         {
             m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
         }
+        SpawnEnemyExplosion(m_frigate.position, 1, m_frigate.m_visualVariant,
+                            ENEMY_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_frigate.TakeDamage(ENEMY_MAX_HEALTH);
+        m_score += ENEMY1_KILL_SCORE;
+        ++m_t1Kills;
+    }
+    if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed() &&
+        m_torpedoShip.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+    {
+        const Vector2 ramDir = { m_player.m_position.x - m_torpedoShip.position.x,
+                                 m_player.m_position.y - m_torpedoShip.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
+        SpawnEnemyExplosion(m_torpedoShip.position, 1, m_torpedoShip.m_visualVariant,
+                            ENEMY_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_torpedoShip.TakeDamage(ENEMY_MAX_HEALTH);
+        m_score += ENEMY1_KILL_SCORE;
+        ++m_t1Kills;
+    }
+
+    if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed() &&
+        m_testEnemy2.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+    {
+        const Vector2 ramDir = { m_player.m_position.x - m_testEnemy2.position.x,
+                                 m_player.m_position.y - m_testEnemy2.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
+        SpawnEnemyExplosion(m_testEnemy2.position, 2, m_testEnemy2.m_visualVariant,
+                            ENEMY2_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_testEnemy2.TakeDamage(ENEMY2_MAX_HEALTH);
+        m_score += ENEMY2_KILL_SCORE;
+        ++m_t2Kills;
+    }
+
+    // Type 2 Frigate / Fighter contacts: identical rule — shield-aware
+    // damage once, then the hull-matched Nairan destruction strip.
+    if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed() &&
+        m_enemy2Frigate.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+    {
+        const Vector2 ramDir = { m_player.m_position.x - m_enemy2Frigate.position.x,
+                                 m_player.m_position.y - m_enemy2Frigate.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
+        SpawnEnemyExplosion(m_enemy2Frigate.position, 2, m_enemy2Frigate.m_visualVariant,
+                            ENEMY2_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_enemy2Frigate.TakeDamage(ENEMY2_MAX_HEALTH);
+        m_score += ENEMY2_KILL_SCORE;
+        ++m_t2Kills;
+    }
+    if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed() &&
+        m_enemy2Fighter.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+    {
+        const Vector2 ramDir = { m_player.m_position.x - m_enemy2Fighter.position.x,
+                                 m_player.m_position.y - m_enemy2Fighter.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
+        SpawnEnemyExplosion(m_enemy2Fighter.position, 2, m_enemy2Fighter.m_visualVariant,
+                            ENEMY2_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_enemy2Fighter.TakeDamage(ENEMY2_MAX_HEALTH);
+        m_score += ENEMY2_KILL_SCORE;
+        ++m_t2Kills;
+    }
+
+    // Type 3 (Bomber): same contact rule as Types 1/2 — any active shield
+    // that blocks the ram direction prevents player damage while the
+    // Bomber still detonates. Destroyed bombers are skipped, so the
+    // explosion/damage pair can only fire once per enemy.
+    if (!m_bomber.IsDestroyed() &&
+        m_bomber.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+    {
+        const Vector2 ramDir = { m_player.m_position.x - m_bomber.position.x,
+                                 m_player.m_position.y - m_bomber.position.y };
+        if (!m_player.ShieldBlocksThreat(ramDir))
+        {
+            m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+        }
+        SpawnEnemyExplosion(m_bomber.position, 3, m_bomber.m_visualVariant,
+                            ENEMY3_DRAW_SIZE);
+        TriggerAsteroidExplosionSound();
+        m_bomber.TakeDamage(ENEMY3_MAX_HEALTH);
+        m_score += ENEMY3_KILL_SCORE;
     }
 }
 
@@ -1240,7 +1619,10 @@ void Game::CheckBulletEnemyHits()
         // overlap the bullet (they can overlap each other), the CLOSEST one
         // takes the hit — otherwise Type 1 would always soak hits meant for
         // Type 2 and kills would be misattributed.
-        int hitKind = 0; // 0 = none, 1 = Type 1, 2 = Type 2
+        int hitKind = 0; // 0 = none, 1 = Fighter, 2 = Type 2 Torpedo,
+                         // 3 = Bomber, 4 = asteroid, 5 = Frigate (T1),
+                         // 6 = Torpedo Ship (T1), 7 = Frigate (T2),
+                         // 8 = Fighter (T2)
         float bestDist = 1.0e9f;
 
         if (m_enemy1Enabled && !m_testEnemy.IsDestroyed() &&
@@ -1249,6 +1631,26 @@ void Game::CheckBulletEnemyHits()
             hitKind = 1;
             bestDist = m_testEnemy.DistanceTo(bulletCenter);
         }
+        if (m_frigateEnabled && !m_frigate.IsDestroyed() &&
+            m_frigate.Touches(bulletCenter, BULLET_RADIUS))
+        {
+            const float d = m_frigate.DistanceTo(bulletCenter);
+            if (d < bestDist)
+            {
+                hitKind = 5;
+                bestDist = d;
+            }
+        }
+        if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed() &&
+            m_torpedoShip.Touches(bulletCenter, BULLET_RADIUS))
+        {
+            const float d = m_torpedoShip.DistanceTo(bulletCenter);
+            if (d < bestDist)
+            {
+                hitKind = 6;
+                bestDist = d;
+            }
+        }
         if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed() &&
             m_testEnemy2.Touches(bulletCenter, BULLET_RADIUS))
         {
@@ -1256,6 +1658,26 @@ void Game::CheckBulletEnemyHits()
             if (d < bestDist)
             {
                 hitKind = 2;
+                bestDist = d;
+            }
+        }
+        if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed() &&
+            m_enemy2Frigate.Touches(bulletCenter, BULLET_RADIUS))
+        {
+            const float d = m_enemy2Frigate.DistanceTo(bulletCenter);
+            if (d < bestDist)
+            {
+                hitKind = 7;
+                bestDist = d;
+            }
+        }
+        if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed() &&
+            m_enemy2Fighter.Touches(bulletCenter, BULLET_RADIUS))
+        {
+            const float d = m_enemy2Fighter.DistanceTo(bulletCenter);
+            if (d < bestDist)
+            {
+                hitKind = 8;
                 bestDist = d;
             }
         }
@@ -1296,11 +1718,14 @@ void Game::CheckBulletEnemyHits()
             m_testEnemy.TakeDamage(bullet.damage);
             bullet.Destroy();
             // Killing blow: award score + kill counter exactly once
-            // (destroyed enemies are skipped by future hit checks)
+            // (destroyed enemies are skipped by future hit checks) and
+            // play the hull-matched destruction strip where it died.
             if (m_testEnemy.IsDestroyed())
             {
                 m_score += ENEMY1_KILL_SCORE;
                 ++m_t1Kills;
+                SpawnEnemyExplosion(m_testEnemy.position, 1, m_testEnemy.m_visualVariant,
+                                    ENEMY_DRAW_SIZE);
             }
         }
         else if (hitKind == 2)
@@ -1311,6 +1736,56 @@ void Game::CheckBulletEnemyHits()
             {
                 m_score += ENEMY2_KILL_SCORE;
                 ++m_t2Kills;
+                SpawnEnemyExplosion(m_testEnemy2.position, 2, m_testEnemy2.m_visualVariant,
+                                    ENEMY2_DRAW_SIZE);
+            }
+        }
+        else if (hitKind == 7)
+        {
+            m_enemy2Frigate.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_enemy2Frigate.IsDestroyed())
+            {
+                m_score += ENEMY2_KILL_SCORE;
+                ++m_t2Kills;
+                SpawnEnemyExplosion(m_enemy2Frigate.position, 2, m_enemy2Frigate.m_visualVariant,
+                                    ENEMY2_DRAW_SIZE);
+            }
+        }
+        else if (hitKind == 8)
+        {
+            m_enemy2Fighter.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_enemy2Fighter.IsDestroyed())
+            {
+                m_score += ENEMY2_KILL_SCORE;
+                ++m_t2Kills;
+                SpawnEnemyExplosion(m_enemy2Fighter.position, 2, m_enemy2Fighter.m_visualVariant,
+                                    ENEMY2_DRAW_SIZE);
+            }
+        }
+        else if (hitKind == 5)
+        {
+            m_frigate.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_frigate.IsDestroyed())
+            {
+                m_score += ENEMY1_KILL_SCORE;
+                ++m_t1Kills;
+                SpawnEnemyExplosion(m_frigate.position, 1, m_frigate.m_visualVariant,
+                                    ENEMY_DRAW_SIZE);
+            }
+        }
+        else if (hitKind == 6)
+        {
+            m_torpedoShip.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_torpedoShip.IsDestroyed())
+            {
+                m_score += ENEMY1_KILL_SCORE;
+                ++m_t1Kills;
+                SpawnEnemyExplosion(m_torpedoShip.position, 1, m_torpedoShip.m_visualVariant,
+                                    ENEMY_DRAW_SIZE);
             }
         }
         else if (hitKind == 3)
@@ -1318,10 +1793,13 @@ void Game::CheckBulletEnemyHits()
             m_bomber.TakeDamage(bullet.damage);
             bullet.Destroy();
             // Killing blow: award the Bomber bonus exactly once
-            // (destroyed enemies are skipped by future hit checks)
+            // (destroyed enemies are skipped by future hit checks) and
+            // play the hull-matched destruction strip where it died.
             if (m_bomber.IsDestroyed())
             {
                 m_score += ENEMY3_KILL_SCORE;
+                SpawnEnemyExplosion(m_bomber.position, 3, m_bomber.m_visualVariant,
+                                    ENEMY3_DRAW_SIZE);
             }
         }
         else if (hitKind == 4 && hitAsteroid >= 0)
@@ -1344,6 +1822,130 @@ void Game::CheckBulletEnemyHits()
     }
 }
 
+// ----------------------------------------------------------------------------
+// Critical-Health Enemy Suppression
+// ----------------------------------------------------------------------------
+// State machine: health <= CRITICAL_HEALTH_THRESHOLD (10%) suppresses all
+// enemies immediately and holds the recovery timer at zero. Above the
+// threshold the timer accumulates dt; only ENEMY_RECOVERY_DELAY seconds of
+// UNINTERRUPTED good health releases suppression. Any drop back to <=10%
+// re-enters the first branch and resets the timer — the two states can
+// never run simultaneously because they share one flag + one timer.
+// ----------------------------------------------------------------------------
+void Game::UpdateEnemySuppression(float dt)
+{
+    if (m_player.m_health <= CRITICAL_HEALTH_THRESHOLD)
+    {
+        m_enemiesSuppressed = true;
+        m_recoveryTimer = 0.0f;
+        return;
+    }
+
+    if (m_enemiesSuppressed)
+    {
+        m_recoveryTimer += dt;
+        if (m_recoveryTimer >= ENEMY_RECOVERY_DELAY)
+        {
+            m_enemiesSuppressed = false;
+            m_recoveryTimer = 0.0f;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Enemy Retreat Movement
+// ----------------------------------------------------------------------------
+// While suppressed, enemy AI is suspended and each living enemy is pushed
+// directly away from the camera center until it sits fully outside the
+// view rect (plus ENEMY_RETREAT_MARGIN). Once outside it holds position;
+// if the camera later pans over it, the same push resumes — enemies can
+// never re-enter the view during the safe period. Movement is dt-scaled
+// and world-clamped, so retreat is smooth and never teleports.
+// ----------------------------------------------------------------------------
+namespace
+{
+    // Pushes one enemy out of the inflated camera view. Returns early
+    // (no movement) when the enemy is already clear of the view.
+    void PushEnemyOutOfView(Vector2& pos, float radius, Vector2& facing,
+                            const Camera2D& camera, float worldExtent, float dt)
+    {
+        const float halfViewW = camera.offset.x / camera.zoom;
+        const float halfViewH = camera.offset.y / camera.zoom;
+
+        // Forbidden zone: the visible rect inflated by the retreat margin.
+        const float minX = camera.target.x - halfViewW - ENEMY_RETREAT_MARGIN;
+        const float maxX = camera.target.x + halfViewW + ENEMY_RETREAT_MARGIN;
+        const float minY = camera.target.y - halfViewH - ENEMY_RETREAT_MARGIN;
+        const float maxY = camera.target.y + halfViewH + ENEMY_RETREAT_MARGIN;
+
+        if (pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY)
+        {
+            // Inside the safe zone — move directly away from view center.
+            float dx = pos.x - camera.target.x;
+            float dy = pos.y - camera.target.y;
+            const float len = std::hypot(dx, dy);
+            if (len > 0.001f)
+            {
+                dx /= len;
+                dy /= len;
+            }
+            else
+            {
+                dx = 1.0f; // degenerate: exactly on center — push +X
+                dy = 0.0f;
+            }
+
+            pos.x += dx * ENEMY_RETREAT_SPEED * dt;
+            pos.y += dy * ENEMY_RETREAT_SPEED * dt;
+            facing = { dx, dy }; // sprite faces the retreat direction
+
+            // Hard clamp inside the world (radius inset), same convention
+            // the enemy classes use for their own movement.
+            pos.x = std::max(-worldExtent + radius, std::min(pos.x, worldExtent - radius));
+            pos.y = std::max(-worldExtent + radius, std::min(pos.y, worldExtent - radius));
+        }
+    }
+}
+
+void Game::UpdateEnemyRetreat(float dt)
+{
+    if (m_enemy1Enabled && !m_testEnemy.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_testEnemy.position, m_testEnemy.radius,
+                           m_testEnemy.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (m_frigateEnabled && !m_frigate.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_frigate.position, m_frigate.radius,
+                           m_frigate.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (m_torpedoEnabled && !m_torpedoShip.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_torpedoShip.position, m_torpedoShip.radius,
+                           m_torpedoShip.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (m_enemy2Enabled && !m_testEnemy2.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_testEnemy2.position, m_testEnemy2.radius,
+                           m_testEnemy2.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_enemy2Frigate.position, m_enemy2Frigate.radius,
+                           m_enemy2Frigate.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_enemy2Fighter.position, m_enemy2Fighter.radius,
+                           m_enemy2Fighter.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    if (!m_bomber.IsDestroyed())
+    {
+        PushEnemyOutOfView(m_bomber.position, m_bomber.radius,
+                           m_bomber.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+}
+
 void Game::UpdateEnemyProjectiles(float dt)
 {
     for (EnemyProjectile& proj : m_enemyProjectiles)
@@ -1351,15 +1953,22 @@ void Game::UpdateEnemyProjectiles(float dt)
         proj.Update(dt, WORLD_EXTENT, WORLD_EXTENT);
     }
 
-    // Player collision — skipped while dead or mid-warp; damage flows
-    // through the existing TakeDamage path so invulnerability still applies.
-    if (!m_player.m_isDead && m_transportTimer <= 0.0f)
+    // Player collision — skipped while dead, mid-warp, or while enemies
+    // are suppressed (critical health safe period: in-flight shots still
+    // fly and expire but cannot damage the player).
+    if (!m_enemiesSuppressed && !m_player.m_isDead && m_transportTimer <= 0.0f)
     {
         for (EnemyProjectile& proj : m_enemyProjectiles)
         {
             if (!proj.IsExpired() &&
                 proj.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
             {
+                // One impact burst per projectile-player contact, at the
+                // point where the shot meets the ship's collision circle.
+                m_projImpacts.emplace_back(
+                    proj.ContactPointOnShip(m_player.m_position, SHIP_COLLISION_RADIUS),
+                    proj.m_impactSkin);
+
                 PlayerShieldKind blockedBy = PlayerShieldKind::None;
                 proj.ApplyToPlayer(m_player, &blockedBy); // carries its own damage
                 if (blockedBy != PlayerShieldKind::None)
@@ -1383,6 +1992,121 @@ void Game::UpdateEnemyProjectiles(float dt)
 }
 
 // ----------------------------------------------------------------------------
+// Projectile Impact Bursts
+// ----------------------------------------------------------------------------
+// One-shot hit animations spawned by the projectile collision sweep. They
+// age independently and remove themselves when the strip finishes.
+// ----------------------------------------------------------------------------
+void Game::UpdateProjectileImpacts(float dt)
+{
+    for (ProjectileImpact& impact : m_projImpacts)
+    {
+        impact.Update(dt);
+    }
+    m_projImpacts.erase(std::remove_if(m_projImpacts.begin(), m_projImpacts.end(),
+        [](const ProjectileImpact& impact) { return impact.IsFinished(); }),
+        m_projImpacts.end());
+}
+
+// ----------------------------------------------------------------------------
+// Type 1 Projectile Firing (shared by Fighter / Frigate / Torpedo Ship)
+// ----------------------------------------------------------------------------
+// The enemy has already chosen the aim point; Game only launches toward it.
+// secondShotDelay > 0 queues an identical follow-up shot (Torpedo Ship's
+// two-shot sequence) instead of firing both at once.
+// ----------------------------------------------------------------------------
+void Game::FireEnemyProjectile(Enemy& enemy, const ProjectileSkin* skin,
+                               const ProjectileSkin* impactSkin, float projSpeed,
+                               float damage, Color color, float secondShotDelay)
+{
+    const float fdx = enemy.m_shotAimPoint.x - enemy.position.x;
+    const float fdy = enemy.m_shotAimPoint.y - enemy.position.y;
+    const float flen = std::hypot(fdx, fdy);
+    if (flen <= 1.0f)
+    {
+        return;
+    }
+
+    const Vector2 dir = { fdx / flen, fdy / flen };
+    const Vector2 spawnPos = { enemy.position.x + dir.x * 24.0f,
+                               enemy.position.y + dir.y * 24.0f };
+    const Vector2 velocity = { dir.x * projSpeed, dir.y * projSpeed };
+    m_enemyProjectiles.emplace_back(spawnPos, velocity, color, damage,
+                                    skin, impactSkin);
+
+    if (secondShotDelay > 0.0f)
+    {
+        m_pendingShots.push_back({ spawnPos, velocity, color, damage,
+                                   skin, impactSkin, secondShotDelay,
+                                   enemy.m_visualVariant });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Type 2 Projectile Firing (shared by Torpedo Ship / Frigate / Fighter)
+// ----------------------------------------------------------------------------
+// The enemy has already decided to shoot; Game launches the first shot
+// immediately toward the player and queues (burstCount - 1) identical
+// follow-ups through the pending-shot queue. Pending form ids are namespaced
+// 10 + visualVariant so a form toggle can cancel only its own queue.
+// ----------------------------------------------------------------------------
+void Game::FireInterceptorProjectile(EnemyInterceptor& enemy,
+                                     const ProjectileSkin* skin,
+                                     const ProjectileSkin* impactSkin,
+                                     float projSpeed, float damage, Color color,
+                                     int burstCount)
+{
+    const float fdx = m_player.m_position.x - enemy.position.x;
+    const float fdy = m_player.m_position.y - enemy.position.y;
+    const float flen = std::hypot(fdx, fdy);
+    if (flen <= 1.0f)
+    {
+        return;
+    }
+
+    const Vector2 dir = { fdx / flen, fdy / flen };
+    const Vector2 spawnPos = { enemy.position.x + dir.x * 24.0f,
+                               enemy.position.y + dir.y * 24.0f };
+    const Vector2 velocity = { dir.x * projSpeed, dir.y * projSpeed };
+    m_enemyProjectiles.emplace_back(spawnPos, velocity, color, damage,
+                                    skin, impactSkin);
+
+    for (int i = 1; i < burstCount; ++i)
+    {
+        m_pendingShots.push_back({ spawnPos, velocity, color, damage,
+                                   skin, impactSkin,
+                                   static_cast<float>(i) * T2_BURST_STAGGER,
+                                   10 + enemy.m_visualVariant });
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Pending Shots (delayed follow-up projectiles)
+// ----------------------------------------------------------------------------
+void Game::UpdatePendingShots(float dt)
+{
+    for (PendingEnemyShot& shot : m_pendingShots)
+    {
+        shot.timer -= dt;
+    }
+
+    for (auto it = m_pendingShots.begin(); it != m_pendingShots.end();)
+    {
+        if (it->timer <= 0.0f)
+        {
+            m_enemyProjectiles.emplace_back(it->spawnPos, it->velocity,
+                                            it->color, it->damage,
+                                            it->skin, it->impactSkin);
+            it = m_pendingShots.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
 // Enemy Respawn After Destruction
 // ----------------------------------------------------------------------------
 
@@ -1402,9 +2126,13 @@ void Game::UpdateEnemyRespawns(float dt)
                 {
                     break; // no valid spot — retry next frame
                 }
-                // Keep separation from the other enemy when it's alive
-                if (!m_testEnemy2.IsDestroyed() &&
-                    m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST)
+                // Keep separation from the other enemies when they're alive
+                if ((!m_testEnemy2.IsDestroyed() &&
+                     m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Frigate.IsDestroyed() &&
+                     m_enemy2Frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Fighter.IsDestroyed() &&
+                     m_enemy2Fighter.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
                 {
                     continue;
                 }
@@ -1417,6 +2145,79 @@ void Game::UpdateEnemyRespawns(float dt)
     else
     {
         m_enemy1RespawnTimer = ENEMY_RESPAWN_DELAY; // re-arm for next death
+    }
+
+    // Type 1 forms: Frigate + Torpedo Ship follow the same respawn rules.
+    if (m_frigateEnabled && m_frigate.IsDestroyed())
+    {
+        m_frigateRespawnTimer -= dt;
+        if (m_frigateRespawnTimer <= 0.0f)
+        {
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                Vector2 pos;
+                if (!TryFindEnemySpawnPos(m_camera.target, {}, pos))
+                {
+                    break;
+                }
+                if ((!m_testEnemy.IsDestroyed() &&
+                     m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_torpedoShip.IsDestroyed() &&
+                     m_torpedoShip.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_testEnemy2.IsDestroyed() &&
+                     m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Frigate.IsDestroyed() &&
+                     m_enemy2Frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Fighter.IsDestroyed() &&
+                     m_enemy2Fighter.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
+                {
+                    continue;
+                }
+                m_frigate.RespawnAt(pos);
+                m_frigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+                break;
+            }
+        }
+    }
+    else
+    {
+        m_frigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+    }
+
+    if (m_torpedoEnabled && m_torpedoShip.IsDestroyed())
+    {
+        m_torpedoRespawnTimer -= dt;
+        if (m_torpedoRespawnTimer <= 0.0f)
+        {
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                Vector2 pos;
+                if (!TryFindEnemySpawnPos(m_camera.target, {}, pos))
+                {
+                    break;
+                }
+                if ((!m_testEnemy.IsDestroyed() &&
+                     m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_frigate.IsDestroyed() &&
+                     m_frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_testEnemy2.IsDestroyed() &&
+                     m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Frigate.IsDestroyed() &&
+                     m_enemy2Frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Fighter.IsDestroyed() &&
+                     m_enemy2Fighter.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
+                {
+                    continue;
+                }
+                m_torpedoShip.RespawnAt(pos);
+                m_torpedoRespawnTimer = ENEMY_RESPAWN_DELAY;
+                break;
+            }
+        }
+    }
+    else
+    {
+        m_torpedoRespawnTimer = ENEMY_RESPAWN_DELAY;
     }
 
     // Type 2: same rules (respawn also frozen while disabled)
@@ -1432,8 +2233,12 @@ void Game::UpdateEnemyRespawns(float dt)
                 {
                     break;
                 }
-                if (!m_testEnemy.IsDestroyed() &&
-                    m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST)
+                if ((!m_testEnemy.IsDestroyed() &&
+                     m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Frigate.IsDestroyed() &&
+                     m_enemy2Frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Fighter.IsDestroyed() &&
+                     m_enemy2Fighter.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
                 {
                     continue;
                 }
@@ -1446,6 +2251,71 @@ void Game::UpdateEnemyRespawns(float dt)
     else
     {
         m_enemy2RespawnTimer = ENEMY_RESPAWN_DELAY;
+    }
+
+    // Type 2 forms: Frigate + Fighter follow the same respawn rules.
+    if (m_enemy2FrigateEnabled && m_enemy2Frigate.IsDestroyed())
+    {
+        m_enemy2FrigateRespawnTimer -= dt;
+        if (m_enemy2FrigateRespawnTimer <= 0.0f)
+        {
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                Vector2 pos;
+                if (!TryFindEnemySpawnPos(m_camera.target, {}, pos))
+                {
+                    break;
+                }
+                if ((!m_testEnemy.IsDestroyed() &&
+                     m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_testEnemy2.IsDestroyed() &&
+                     m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Fighter.IsDestroyed() &&
+                     m_enemy2Fighter.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
+                {
+                    continue;
+                }
+                m_enemy2Frigate.RespawnAt(pos);
+                m_enemy2FrigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+                break;
+            }
+        }
+    }
+    else
+    {
+        m_enemy2FrigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+    }
+
+    if (m_enemy2FighterEnabled && m_enemy2Fighter.IsDestroyed())
+    {
+        m_enemy2FighterRespawnTimer -= dt;
+        if (m_enemy2FighterRespawnTimer <= 0.0f)
+        {
+            for (int attempt = 0; attempt < 10; ++attempt)
+            {
+                Vector2 pos;
+                if (!TryFindEnemySpawnPos(m_camera.target, {}, pos))
+                {
+                    break;
+                }
+                if ((!m_testEnemy.IsDestroyed() &&
+                     m_testEnemy.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_testEnemy2.IsDestroyed() &&
+                     m_testEnemy2.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST) ||
+                    (!m_enemy2Frigate.IsDestroyed() &&
+                     m_enemy2Frigate.DistanceTo(pos) < ENEMY_SPAWN_MIN_ENEMY_DIST))
+                {
+                    continue;
+                }
+                m_enemy2Fighter.RespawnAt(pos);
+                m_enemy2FighterRespawnTimer = ENEMY_RESPAWN_DELAY;
+                break;
+            }
+        }
+    }
+    else
+    {
+        m_enemy2FighterRespawnTimer = ENEMY_RESPAWN_DELAY;
     }
 }
 
@@ -1532,6 +2402,7 @@ void Game::UpdateBombs(float dt)
         // (invulnerability/death rules stay inside Player). No damage
         // during flight, warning, or the explosion animation itself.
         if (bomb.ConsumeDetonation() && m_transportTimer <= 0.0f &&
+            !m_enemiesSuppressed &&
             bomb.IsInsideBlast(m_player.m_position))
         {
             // Major impact: bomb blast reaching the player kicks the camera
@@ -1650,7 +2521,10 @@ void Game::UpdateAsteroids(float dt)
 {
     // Population trickle: keeps the world-wide field topped up at random
     // positions far from the player. Runs regardless of player state —
-    // the field is environmental and never freezes.
+    // the field is environmental and never freezes. During critical
+    // health (<=10%, alive) the refill cadence quickens moderately; the
+    // interval is re-armed to a fixed value each tick, so the faster rate
+    // cannot accumulate or compound.
     m_asteroidSpawnTimer -= dt;
     if (m_asteroidSpawnTimer <= 0.0f)
     {
@@ -1658,7 +2532,10 @@ void Game::UpdateAsteroids(float dt)
         {
             SpawnAsteroid();
         }
-        m_asteroidSpawnTimer = ASTEROID_RESPAWN_INTERVAL;
+        const bool critical = !m_player.m_isDead &&
+                              m_player.m_health <= CRITICAL_HEALTH_THRESHOLD;
+        m_asteroidSpawnTimer = critical ? ASTEROID_RESPAWN_INTERVAL_CRITICAL
+                                        : ASTEROID_RESPAWN_INTERVAL;
     }
 
     // Move + rotate every asteroid (dt-driven, frame-rate independent)
@@ -1691,7 +2568,7 @@ void Game::UpdateAsteroids(float dt)
     ResolvePlayerAsteroidContact();
 
     // Critical-health meteor rain: spawn cadence + flame emission. Runs
-    // every frame but only spawns while health is strictly below 10%.
+    // every frame but only spawns while health is at or below 10%.
     UpdateAsteroidRain(dt);
 }
 
@@ -1906,7 +2783,9 @@ void Game::SpawnMeteor()
 void Game::UpdateAsteroidRain(float dt)
 {
     // Spawn cadence: the timer always ticks (never stalls while critical),
-    // but rocks are only created while health is strictly below 10%.
+    // and rocks are created whenever health is at or below 10% — the same
+    // boundary the enemy-suppression state uses, so the rain covers the
+    // whole critical-health window including exactly 10%.
     m_rainSpawnTimer -= dt;
     if (m_rainSpawnTimer <= 0.0f)
     {
@@ -1915,7 +2794,7 @@ void Game::UpdateAsteroidRain(float dt)
             (RAIN_SPAWN_INTERVAL_MAX - RAIN_SPAWN_INTERVAL_MIN);
 
         const bool critical = !m_player.m_isDead &&
-                              m_player.m_health < RAIN_HEALTH_THRESHOLD;
+                              m_player.m_health <= RAIN_HEALTH_THRESHOLD;
         if (critical)
         {
             int liveMeteors = 0;
@@ -2064,14 +2943,22 @@ bool Game::TryFindTransportDestination(Vector2& outPos) const
 
         // Keep-out: live enemies (disabled or destroyed ones are inert).
         const Vector2 enemyPos[] = { m_testEnemy.position,
+                                     m_frigate.position,
+                                     m_torpedoShip.position,
                                      m_testEnemy2.position,
+                                     m_enemy2Frigate.position,
+                                     m_enemy2Fighter.position,
                                      m_bomber.position };
         const bool enemyLive[] = {
             m_enemy1Enabled && !m_testEnemy.IsDestroyed(),
+            m_frigateEnabled && !m_frigate.IsDestroyed(),
+            m_torpedoEnabled && !m_torpedoShip.IsDestroyed(),
             m_enemy2Enabled && !m_testEnemy2.IsDestroyed(),
+            m_enemy2FrigateEnabled && !m_enemy2Frigate.IsDestroyed(),
+            m_enemy2FighterEnabled && !m_enemy2Fighter.IsDestroyed(),
             !m_bomber.IsDestroyed()
         };
-        for (int i = 0; i < 3 && !blocked; ++i)
+        for (int i = 0; i < 7 && !blocked; ++i)
         {
             if (!enemyLive[i])
             {
