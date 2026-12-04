@@ -1,33 +1,35 @@
 // Bomb.h
-// Purpose: Defines the Bomb class — a projectile launched by the Bomber
-// (Enemy Type 3) toward a locked target position.
+// Purpose: Defines the Bomb class — a two-stage Type 3 attack.
 //
-// Unlike EnemyProjectile (which fires along a direction), a Bomb travels
-// toward a fixed TARGET POINT and stops when it arrives. Once launched it
-// is fully independent of the Bomber — Game owns it in a collection, so
-// destroying the Bomber never affects an in-flight bomb.
+// Stage 1 (projectile): a small WHITE CIRCLE flies from the Bomber to a
+// locked target point. It is deliberately plain — no Light Bomb textures
+// on the travelling projectile.
+//
+// Stage 2 (detonation sequence at the target): on arrival the circle
+// vanishes and the Light Bomb particle animation plays — Particle03 as
+// the growing energy circle, then a Particle02 + Particle04_bokashi_soft
+// burst. When that finishes, Game spawns the existing explosion visuals
+// (asteroid explosion strip/blast/debris) and this class plays
+// supernatural_explosion exactly once.
 //
 // Attributes:
-// - m_position: current world-space position.
-// - m_target: locked destination (chosen at launch, never changes).
+// - m_position: current world-space position (flight) / unused after.
+// - m_target: locked destination — the detonation sequence plays here.
 // - m_direction: unit vector toward the target, computed once at launch.
-// - m_speed: travel speed in px/s.
-// - m_lifetimeRemaining: safety expiry so a bomb can never live forever.
-// - m_inWarning: true after reaching the target — warning phase (Phase 5).
-// - m_warningTimer: counts down BOMB_WARNING_DURATION, then explodes.
-// - m_exploding: true during the explosion animation (Phase 6).
-// - m_explosionTimer: counts down BOMB_EXPLOSION_DURATION, then finishes.
-// - m_detonated: one-shot flag set at detonation; Game consumes it to
-//   apply blast damage exactly once.
-// - m_finished: true once the explosion animation completes — Game sweep.
+// - m_phase: Flight -> Charge -> Burst -> Done.
+// - m_phaseTimer: counts down the current phase's duration.
+// - m_detonated: one-shot flag set when the finale triggers; Game consumes
+//   it to spawn the existing explosion visuals + apply blast damage once.
+// - m_finished: true once the sequence completes — Game sweep.
+// - m_age: seconds since launch — drives the one-shot sound cues.
 //
-// Lifecycle: Flying -> Warning -> Explosion -> Finished.
+// Lifecycle: Flying -> Charge -> Burst -> Detonation -> Finished.
 //
 // Methods:
-// - Update(dt): move / warn / explode / finish, all delta-time driven.
-// - Draw(): glowing orb in flight, red warning circle, then explosion.
+// - Update(dt): move / phase transitions, all delta-time driven.
+// - Draw(): white circle in flight, then the Light Bomb particle sequence.
 // - IsFinished(): removal query for Game's sweep.
-// - ConsumeDetonation(): returns true exactly once, at the detonation frame.
+// - ConsumeDetonation(): returns true exactly once, at the finale frame.
 // - IsInsideBlast(pos): whether pos is within the explosion radius.
 
 #pragma once
@@ -37,30 +39,41 @@
 class Player;          // forward declaration — blast applied via behavior method
 
 // ----------------------------------------------------------------------------
-// Bomb Tuning (Phases 4-6 — launch, warning, explosion + blast damage)
+// Bomb Tuning
 // ----------------------------------------------------------------------------
-constexpr float BOMB_SPEED = 300.0f;      // px/s — visible, dodgeable travel
-constexpr float BOMB_RADIUS = 8.0f;       // orb radius
-constexpr float BOMB_LIFETIME = 8.0f;     // seconds — safety expiry
-constexpr float BOMB_WARNING_DURATION = 1.5f; // seconds the warning circle shows
-constexpr float BOMB_EXPLOSION_RADIUS = 90.0f;// warning circle radius = blast area
-constexpr float BOMB_EXPLOSION_DURATION = 0.5f;// seconds of explosion animation
-constexpr float BOMB_EXPLOSION_DAMAGE = 20.0f; // blast damage applied on detonation
+constexpr float BOMB_SPEED = 300.0f;        // px/s — visible, dodgeable travel
+constexpr float BOMB_RADIUS = 5.0f;         // white circle radius
+constexpr float BOMB_LIFETIME = 8.0f;       // seconds — safety expiry
+constexpr float BOMB_CHARGE_DURATION = 0.7f;// s — Particle03 growing circle
+constexpr float BOMB_BURST_DURATION  = 0.6f;// s — Particle02+04 explosion burst
+constexpr float BOMB_EXPLOSION_RADIUS = 90.0f; // blast area at the target
+constexpr float BOMB_EXPLOSION_DAMAGE = 20.0f;// blast damage on detonation
 
 class Bomb
 {
 private:
+    enum class Phase { Flight, Charge, Burst };
+
     Vector2 m_position;
     Vector2 m_target;
     Vector2 m_direction; // locked unit vector — trajectory never changes
     float   m_speed;
     float   m_lifetimeRemaining;
-    float   m_warningTimer;
-    bool    m_inWarning;
-    bool    m_exploding;
-    float   m_explosionTimer;
+    Phase   m_phase;
+    float   m_phaseTimer;
+    float   m_burstProgress; // 0..1 within the burst phase (draw only)
     bool    m_detonated;
     bool    m_finished;
+    float   m_age;               // seconds since launch (sound cue timing)
+    bool    m_launchSoundPlayed; // bomb throw + magic_spell, once at launch
+    bool    m_shimmerPlayed;     // magic_shimmer, once mid-flight
+    bool    m_warningSoundPlayed;// magic_chorus + fairy_sound, once on arrival
+
+    // Light Bomb particle rendering at the target: Particle03 growing
+    // circle while charging, Particle04 flash + Particle02 burst on blast.
+    // Every component shares m_target as its exact central origin.
+    void DrawChargingBomb(float grow) const;
+    void DrawBurst(float progress) const;
 
 public:
     Bomb(Vector2 spawnPos, Vector2 targetPos, float speed = BOMB_SPEED);
@@ -70,9 +83,11 @@ public:
 
     bool IsFinished() const;
 
-    // Returns true exactly once — on the frame the bomb detonates.
-    // Game uses this to apply blast damage a single time.
-    bool ConsumeDetonation();
+    // Returns true exactly once — on the frame the finale triggers, and
+    // writes the locked blast centre to outBlastCenter so Game can spawn
+    // the existing explosion visuals there. Game uses this to apply blast
+    // damage a single time.
+    bool ConsumeDetonation(Vector2& outBlastCenter);
 
     // True if worldPos lies inside (or on) the explosion radius.
     bool IsInsideBlast(Vector2 worldPos) const;

@@ -36,6 +36,11 @@ constexpr float FOLLOW_ACCEL           = 700.0f; // px/s^2 — velocity approach
 constexpr float FOLLOW_DECEL           = 900.0f; // px/s^2 — braking rate (stops faster than it speeds up)
 constexpr float FOLLOW_SPEED_HEADROOM   = 1.3f;  // enemy may exceed base speed to hold the anchor
 constexpr float FOLLOW_SPEED_CEILING    = 650.0f;// px/s — absolute cap on follow speed
+constexpr float FOLLOW_WAVE_SPEED_CAP   = 260.0f;// px/s — hard cap for introductory-wave followers
+                                                  // (lower than player cruise speed on purpose:
+                                                  //  wave enemies must be visibly slower, and the
+                                                  //  player-speed headroom above would otherwise
+                                                  //  floor them near 550+ px/s)
 constexpr float FOLLOW_PLAYER_SEPARATION = 60.0f; // px — enemy keeps this far from player center
 constexpr float FOLLOW_SEPARATION_PUSH   = 1.2f;  // direct repulsion strength (x max speed)
 constexpr float FOLLOW_SEPARATION_SLIDE  = 0.7f;  // tangential slide strength (x max speed)
@@ -63,10 +68,16 @@ public:
     //   lateralOffset        : perpendicular slot offset from the anchor
     //   maxSpeed             : speed cap for this frame (px/s)
     //   worldHalfW/H, radius : anchor is clamped inside world bounds
+    //   speedCeiling         : absolute cap on the effective follow speed —
+    //                          also bounds the player-speed headroom term, so
+    //                          introductory-wave enemies can be held slower
+    //                          than a moving player (defaults to the normal
+    //                          FOLLOW_SPEED_CEILING for non-wave callers)
     Vector2 Steer(float dt, Vector2 enemyPos, Vector2 playerPos,
                   Vector2 playerVel, Vector2 fallbackDir,
                   float lateralOffset, float maxSpeed,
-                  float worldHalfW, float worldHalfH, float radius);
+                  float worldHalfW, float worldHalfH, float radius,
+                  float speedCeiling = FOLLOW_SPEED_CEILING);
 
     // Clears velocity and direction history (respawn/reset).
     void Reset();

@@ -283,7 +283,9 @@ namespace
     // ----------------------------------------------------------------------------
     struct EnemyDestructionAssets
     {
-        ExplosionStrip strips[9];
+        // 10 strips: kinds 1/2 have 3 variants each; kind 3 (Nautolan) has
+        // a 4th — the Dreadnought hull used by the Type 3 enemy.
+        ExplosionStrip strips[10];
 
         EnemyDestructionAssets()
         {
@@ -300,13 +302,16 @@ namespace
                 // Type 3 — Pack 3 (Nautolan)
                 "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Frigate.png",
                 "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Bomber.png",
-                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Battlecruiser.png"
+                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Battlecruiser.png",
+                // Type 3 variant 3 — Dreadnought (index 9)
+                "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Dreadnought.png"
             };
-            constexpr int FRAME_COUNTS[] = { 8, 9, 9, 16, 16, 16, 9, 9, 12 };
-            // Type 1 forms skip the first four destruction frames (wind-up
-            // poses); every other strip plays from frame 0.
-            constexpr int START_FRAMES[] = { 4, 4, 4, 0, 0, 0, 0, 0, 0 };
-            for (int i = 0; i < 9; ++i)
+            constexpr int FRAME_COUNTS[] = { 8, 9, 9, 16, 16, 16, 9, 9, 12, 12 };
+            // Every enemy destruction strip skips the first three frames
+            // (wind-up / intact-hull poses) so playback begins at frame
+            // index 3 — the moment of impact — for all types and variants.
+            constexpr int START_FRAMES[] = { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 };
+            for (int i = 0; i < 10; ++i)
             {
                 strips[i].texture = LoadFxTexture(PATHS[i]);
                 strips[i].frameW = (strips[i].texture.id != 0) ? strips[i].texture.height : 0;
@@ -318,7 +323,7 @@ namespace
         }
         ~EnemyDestructionAssets()
         {
-            for (int i = 0; i < 9; ++i)
+            for (int i = 0; i < 10; ++i)
             {
                 if (strips[i].texture.id != 0) UnloadTexture(strips[i].texture);
             }
@@ -328,6 +333,37 @@ namespace
     const EnemyDestructionAssets& GetEnemyDestructionAssets()
     {
         static EnemyDestructionAssets assets;
+        return assets;
+    }
+
+    // ----------------------------------------------------------------------------
+    // Enemy/contact audio: shared one-shot sounds owned here (same convention
+    // as ExplosionAssets) and triggered by gameplay events in Game. Each
+    // file is loaded exactly once for the process lifetime.
+    // ----------------------------------------------------------------------------
+    struct EnemyAudioAssets
+    {
+        Sound shoot;        // enemies/shooting enemy.mp3 — all six shooter forms
+        Sound stoneTouch;   // enemies/stone touching.flac — shielded rock contact
+
+        EnemyAudioAssets()
+        {
+            shoot = LoadFxSound("assets/Sound effects/enemies/shooting enemy.mp3");
+            if (shoot.frameCount > 0) SetSoundVolume(shoot, 0.55f);
+
+            stoneTouch = LoadFxSound("assets/Sound effects/enemies/stone touching.flac");
+            if (stoneTouch.frameCount > 0) SetSoundVolume(stoneTouch, 0.5f);
+        }
+        ~EnemyAudioAssets()
+        {
+            if (shoot.frameCount > 0) UnloadSound(shoot);
+            if (stoneTouch.frameCount > 0) UnloadSound(stoneTouch);
+        }
+    };
+
+    const EnemyAudioAssets& GetEnemyAudioAssets()
+    {
+        static EnemyAudioAssets assets;
         return assets;
     }
 }
@@ -373,7 +409,7 @@ void Game::SpawnEnemyExplosion(Vector2 pos, int enemyKind, int variant, float dr
     const EnemyDestructionAssets& assets = GetEnemyDestructionAssets();
 
     int index = (enemyKind - 1) * 3 + variant;
-    if (index < 0 || index >= 9) index = 0;
+    if (index < 0 || index >= 10) index = 0;
     const ExplosionStrip& strip = assets.strips[index];
     if (strip.frameCount <= 0 || strip.frameW <= 0)
     {
@@ -391,6 +427,29 @@ void Game::SpawnEnemyExplosion(Vector2 pos, int enemyKind, int variant, float dr
 }
 
 // ----------------------------------------------------------------------------
+// SpawnBombExplosion
+// The Type 3 bomb finale: the Fighter Destruction sheet (enemy 1 pack,
+// strips[0]) played from frame 3 — the opening poses are skipped so the
+// blast reads immediately. Drawn centered exactly on the detonation point.
+// ----------------------------------------------------------------------------
+void Game::SpawnBombExplosion(Vector2 pos, float worldSize)
+{
+    const EnemyDestructionAssets& assets = GetEnemyDestructionAssets();
+    const ExplosionStrip& strip = assets.strips[0]; // Fighter Destruction
+    if (strip.frameCount <= 0 || strip.frameW <= 0)
+    {
+        return;
+    }
+
+    if (worldSize < EXPLOSION_WORLD_MIN) worldSize = EXPLOSION_WORLD_MIN;
+    if (worldSize > EXPLOSION_WORLD_MAX) worldSize = EXPLOSION_WORLD_MAX;
+
+    // frames 3..end (the sheet has 8 frames -> 5 blast frames play).
+    m_enemyExplosions.push_back({ pos, 0.0f, 0,
+                                  worldSize / static_cast<float>(strip.frameW), 3 });
+}
+
+// ----------------------------------------------------------------------------
 // TriggerAsteroidExplosionSound
 // Plays astroids_exploision1.wav exactly once. Called only at the moment a
 // qualifying collision is registered — player contact, or an
@@ -403,6 +462,46 @@ void Game::TriggerAsteroidExplosionSound()
     if (assets.explosionSound.frameCount > 0)
     {
         PlaySound(assets.explosionSound);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// PlayEnemyShootSound
+// One shared shot sound for every enemy form (Type 1 Fighter/Frigate/
+// Torpedo, Type 2 Torpedo/Frigate/Fighter). Called once per fire trigger —
+// never per projectile inside a burst and never per frame. A short
+// process-wide throttle keeps simultaneous triggers from stacking into
+// an overwhelming wall of identical samples.
+// ----------------------------------------------------------------------------
+void Game::PlayEnemyShootSound()
+{
+    const EnemyAudioAssets& audio = GetEnemyAudioAssets();
+    if (audio.shoot.frameCount <= 0)
+    {
+        return;
+    }
+
+    static double s_lastPlayTime = -1.0;
+    const double now = GetTime();
+    if (now - s_lastPlayTime < 0.05) // 50 ms minimum gap between plays
+    {
+        return;
+    }
+    s_lastPlayTime = now;
+    PlaySound(audio.shoot);
+}
+
+// ----------------------------------------------------------------------------
+// PlayStoneTouchSound
+// Shielded asteroid-player contact: played once per contact entry (the
+// caller edge-latches per asteroid), so sustained overlap stays silent.
+// ----------------------------------------------------------------------------
+void Game::PlayStoneTouchSound()
+{
+    const EnemyAudioAssets& audio = GetEnemyAudioAssets();
+    if (audio.stoneTouch.frameCount > 0)
+    {
+        PlaySound(audio.stoneTouch);
     }
 }
 
@@ -725,9 +824,9 @@ void Game::DrawAsteroidExplosions() const
 // ----------------------------------------------------------------------------
 // DrawEnemyExplosions
 // Same playback rules as DrawAsteroidExplosions (fixed duration, fade over
-// the last 20%) but plays every queued hull-matched destruction strip from
-// frame 0 — the pack animations are authored to start at the moment of
-// impact, unlike the asteroid strips whose opening poses are skipped.
+// the last 20%). Every hull-matched strip begins at frame index 3 — the
+// first three frames (wind-up / intact-hull poses) are skipped so the
+// explosion reads as an immediate blast with no frozen pre-roll.
 // ----------------------------------------------------------------------------
 void Game::DrawEnemyExplosions() const
 {
@@ -741,13 +840,16 @@ void Game::DrawEnemyExplosions() const
             continue;
         }
 
-        // Per-strip start frame: Type 1 destructions open at frame 2 so the
-        // blast reads as immediate. Per-frame timing is unchanged
+        // Per-strip start frame: every strip opens at frame index 3 (or a
+        // per-explosion override, e.g. the bomb finale) so the blast reads
+        // as immediate. Per-frame timing is unchanged
         // (EXPLOSION_DURATION / frameCount) — playback speed and total
         // lifetime stay exactly as before; the last frame holds until the
         // explosion expires, same convention as the asteroid strips.
         const float frameDuration = EXPLOSION_DURATION / strip.frameCount;
-        int frame = strip.startFrame + static_cast<int>(boom.timer / frameDuration);
+        const int startFrame = (boom.startFrameOverride >= 0)
+            ? boom.startFrameOverride : strip.startFrame;
+        int frame = startFrame + static_cast<int>(boom.timer / frameDuration);
         if (frame >= strip.frameCount) frame = strip.frameCount - 1;
 
         const Rectangle src = { static_cast<float>(frame * strip.frameW), 0.0f,

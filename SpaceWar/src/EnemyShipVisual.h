@@ -24,6 +24,26 @@
 #include "raylib.h"
 #include <vector>
 
+// Hit feedback: a damaged-but-living enemy flashes bright purple for this
+// many seconds. Set via each enemy's NotifyHit() on a non-lethal
+// player-projectile hit, decayed in Update, applied as a sprite tint in
+// Draw — visual only, the hull always returns to WHITE afterwards.
+constexpr float ENEMY_HIT_FLASH_DURATION = 0.15f; // seconds
+constexpr Color  ENEMY_HIT_FLASH_TINT    = { 200, 60, 255, 255 }; // bright purple
+
+// Maps a flash fraction (1 at hit -> 0 after decay) to a sprite tint:
+// WHITE at 0, ENEMY_HIT_FLASH_TINT at 1. Shared by all enemy classes.
+inline Color EnemyHitFlashTint(float flashFrac01)
+{
+    if (flashFrac01 < 0.0f) flashFrac01 = 0.0f;
+    if (flashFrac01 > 1.0f) flashFrac01 = 1.0f;
+    return Color{
+        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.r - 255.0f) * flashFrac01),
+        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.g - 255.0f) * flashFrac01),
+        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.b - 255.0f) * flashFrac01),
+        255 };
+}
+
 class EnemyShipVisual
 {
 private:
@@ -66,6 +86,8 @@ public:
     bool IsReady() const { return m_ready; }
 
     // Draws engine (animated, behind), hull, then extended pods on top,
-    // rotated to face angleRad.
-    void Draw(Vector2 center, float angleRad, float drawSize) const;
+    // rotated to face angleRad. tint multiplies every layer — WHITE is
+    // the normal look; callers pass a flash tint for hit feedback.
+    void Draw(Vector2 center, float angleRad, float drawSize,
+              Color tint = WHITE) const;
 };

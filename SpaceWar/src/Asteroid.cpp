@@ -117,6 +117,7 @@ Asteroid::Asteroid()
     , drawWidth(0.0f)
     , drawHeight(0.0f)
     , isMeteor(false)
+    , m_contactSoundLatch(false)
 {
 }
 
@@ -134,6 +135,7 @@ Asteroid::Asteroid(Vector2 spawnPos, Vector2 driftVelocity, AsteroidSizeClass cl
     , drawWidth(0.0f)
     , drawHeight(0.0f)
     , isMeteor(meteor)
+    , m_contactSoundLatch(false)
 {
     InitFromClass(cls);
 }

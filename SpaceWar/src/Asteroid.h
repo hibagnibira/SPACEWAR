@@ -51,6 +51,11 @@ private:
     // (movement, collisions, damage) is identical to field asteroids.
     bool isMeteor;
 
+    // Edge latch for the shielded-contact "stone touching" sound: set while
+    // the rock overlaps the player under an active shield so the one-shot
+    // sound fires once per contact, not every frame. Game-owned via friend.
+    bool m_contactSoundLatch;
+
     // Picks a sprite variant for the size class and derives draw scale,
     // collision radius, health, and a randomized spin from class tuning.
     void InitFromClass(AsteroidSizeClass cls);

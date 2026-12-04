@@ -41,7 +41,7 @@ private:
     EnemyShipVisual m_visual; // Dreadnought hull + engine sprite (visual only)
 
     // World-space width/height the boss sprite is drawn at.
-    static constexpr float BOSS_DRAW_SIZE = 200.0f;
+    static constexpr float BOSS_DRAW_SIZE = 240.0f; // was 200 — ~20% larger
 
 public:
     // Constructor and Destructor

@@ -2,8 +2,8 @@
 // Purpose: Defines Enemy Type 3 — The Bomber.
 //
 // A slow, deliberate wanderer with a different role from Types 1 and 2:
-// it roams the WHOLE world (never tied to the camera view), keeps a large
-// standoff distance from the player, and never attempts contact.
+// it roams a fixed region around its own spawn point — completely
+// independent of the player — and never attempts contact.
 // Bomb attacks: one at a time on a cooldown while the player is in range —
 // Game turns the launch flag into an independent Bomb entity.
 //
@@ -27,19 +27,34 @@
 // ----------------------------------------------------------------------------
 constexpr float ENEMY3_SPEED = 120.0f;          // px/s — slow, deliberate
 constexpr float ENEMY3_ARRIVE_DISTANCE = 30.0f; // px — pick a new wander target
-constexpr float ENEMY3_KEEP_MIN_DIST = 550.0f;  // px — ease away inside this range
-constexpr float ENEMY3_KEEPAWAY_STRENGTH = 0.9f;// repulsion bias strength
 constexpr float ENEMY3_BOUNDARY_MARGIN = 60.0f; // px — inward-steer zone at edges
 constexpr float ENEMY3_BOUNDARY_STEER = 1.5f;   // inward bias strength near edges
 constexpr float ENEMY3_MAX_HEALTH = 8.0f;       // HP — destroyed at 0
 
-// Bomb attack (Phase 4): one bomb at a time on a cooldown, only while the
-// player is alive and inside attack range. Game turns the flag into a Bomb.
+// Bomb attack: one bomb at a time on a cooldown, only while the player is
+// alive and inside attack range. Game turns the flag into a Bomb.
 constexpr float ENEMY3_ATTACK_INTERVAL = 3.5f;  // seconds between bomb launches
 constexpr float ENEMY3_ATTACK_RANGE    = 900.0f;// px — max distance to the player
 
+// Wave-1 Bomber tuning (introductory pacing — scoped per-enemy via
+// SetWaveBehavior, never applied to other waves/forms):
+constexpr float ENEMY3_WAVE_ATTACK_INTERVAL = 6.0f;  // s — exactly one bomb per cycle
+constexpr float ENEMY3_WAVE_VIEW_MARGIN     = 180.0f;// px — wander bounds = camera view + this
+
 // World-space width/height the hull sprite is drawn at (visual only).
-constexpr float ENEMY3_DRAW_SIZE = 72.0f;
+constexpr float ENEMY3_DRAW_SIZE = 86.0f; // was 72 — ~20% larger for visibility
+
+// Hazard-avoidance steering: the raw repulsion hint is exponentially
+// smoothed (kills frame-to-frame jitter as hazards enter/leave range)
+// and clamped to this magnitude so it biases the wander instead of
+// dominating it.
+constexpr float ENEMY3_AVOID_MAX = 1.5f;
+
+// Turn-rate limited heading: the ship's actual travel direction eases
+// toward the desired vector at this rate (1/s) instead of snapping —
+// wander retargets, avoidance swings, and bound clamps all read as
+// smooth turns. ~4/s gives a gentle ~0.25s time constant.
+constexpr float ENEMY3_TURN_RATE = 4.0f;
 
 class EnemyBomber
 {
@@ -52,11 +67,17 @@ private:
     float   radius;
     Vector2 m_destination; // current random wander target
     float   m_health;      // HP — enemy is destroyed at 0
+    bool    m_destroyed;   // set by Destroy() — collision death keeps m_health
     float   m_attackTimer;   // seconds until the next bomb launch is ready
     bool    m_bombRequested; // one-frame flag: Game spawns a Bomb when set
     Vector2 m_facing;        // render-only: last movement direction (unit-ish)
     EnemyShipVisual m_visual; // hull + engine sprite for the active variant
     int     m_visualVariant;  // active skin-table index (destruction FX lookup)
+    bool    m_waveMode;       // Wave-1 pacing: camera-bounded wander, 6s bombs
+    Vector2 m_avoidSmooth;    // exponentially-smoothed hazard repulsion
+    Vector2 m_heading;        // smoothed travel direction (turn-rate limited)
+    Vector2 m_homePos;        // spawn anchor — center of the wander region
+    float   m_hitFlashTimer;  // seconds of white flash remaining after a hit
 
     // Loads the hull/engine textures for a skin-table variant index.
     void LoadVisuals(int variant);
@@ -67,10 +88,16 @@ private:
 public:
     EnemyBomber(Vector2 spawnPos, float size = 22.0f);
 
-    // dt-scaled wander. playerPos is used ONLY for keep-away steering —
-    // the Bomber never chases and works identically off-camera.
-    void Update(float dt, Vector2 playerPos, float worldWidth, float worldHeight,
-                bool playerDead);
+    // dt-scaled wander. Movement is fully player-independent: destinations
+    // are picked inside a fixed region around m_homePos (the spawn point)
+    // in normal mode, or the camera view + margin in wave mode. playerPos
+    // is used ONLY to gate the bomb attack range — it never influences
+    // direction, destination, or turning. avoidDir is Game's summed
+    // repulsion hint from nearby asteroids/enemies — blended into steering
+    // so the ship drifts clear of mutual-destruction contacts.
+    void Update(float dt, Vector2 playerPos, const Camera2D& camera,
+                float worldWidth, float worldHeight, bool playerDead,
+                Vector2 avoidDir);
     void Draw() const;
 
     // Contact/distance queries used by Game (no position getters)
@@ -79,7 +106,15 @@ public:
 
     // Health: bullet damage entry point + destruction query
     void TakeDamage(float damageAmount);
+    // Environmental destruction (ram / mutual collision): marks the hull
+    // destroyed WITHOUT touching m_health, so accumulated player damage
+    // survives the respawn. TakeDamage remains the player-damage path.
+    void Destroy();
     bool IsDestroyed() const;
+
+    // Hit feedback: arms the brief purple sprite flash — Game calls this on
+    // each non-lethal player-projectile hit (visual only, ignored when dead).
+    void NotifyHit();
 
     // Reposition for initial world spawn (Phase 2): new position + fresh
     // wander destination. Health and state are preserved.
@@ -91,4 +126,10 @@ public:
 
     // Switches the rendered hull/engine variant (visual only).
     void SetVisualVariant(int variant);
+
+    // Configures introductory-wave pacing: wander stays inside the camera
+    // view (plus a small margin), keep-away is suspended, and bombs launch
+    // on a fixed 6s cadence regardless of range. Set once by Game for wave
+    // enemies; persists across respawns.
+    void SetWaveBehavior(bool wave);
 };

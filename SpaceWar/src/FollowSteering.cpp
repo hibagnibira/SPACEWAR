@@ -25,7 +25,8 @@ void FollowSteering::Reset()
 Vector2 FollowSteering::Steer(float dt, Vector2 enemyPos, Vector2 playerPos,
                              Vector2 playerVel, Vector2 fallbackDir,
                              float lateralOffset, float maxSpeed,
-                             float worldHalfW, float worldHalfH, float radius)
+                             float worldHalfW, float worldHalfH, float radius,
+                             float speedCeiling)
 {
     if (dt <= 0.0f) return m_velocity;
 
@@ -110,8 +111,10 @@ Vector2 FollowSteering::Steer(float dt, Vector2 enemyPos, Vector2 playerPos,
     // The player cruises faster than the enemies' base speed, so the speed
     // cap is raised with a margin over the player's current speed — enough
     // to hold station and close gaps, but never faster than the ceiling.
-    const float effectiveMaxSpeed = std::max(
-        maxSpeed, std::min(playerSpeed * FOLLOW_SPEED_HEADROOM, FOLLOW_SPEED_CEILING));
+    // speedCeiling bounds BOTH terms: wave enemies pass a lower cap so the
+    // headroom cannot floor them at player pace.
+    const float headroom = std::min(playerSpeed * FOLLOW_SPEED_HEADROOM, speedCeiling);
+    const float effectiveMaxSpeed = std::min(std::max(maxSpeed, headroom), speedCeiling);
 
     float desiredSpeed = 0.0f;
     if (dist > FOLLOW_ARRIVE_DIST)

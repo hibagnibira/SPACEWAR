@@ -12,6 +12,7 @@ EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size, float followLan
     , m_destination(spawnPos)
     , m_isChasing(false)
     , m_health(ENEMY2_MAX_HEALTH)
+    , m_destroyed(false)
     , m_fireTimer(ENEMY2_FIRE_INTERVAL)
     , m_shotRequested(false)
     , m_facing{ 1.0f, 0.0f }
@@ -24,6 +25,10 @@ EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size, float followLan
     , m_passSide(1.0f)
     , m_strafeTimer(ENEMY2_STRAFE_PERIOD)
     , m_strafeSign(1.0f)
+    , m_easyMode(false)
+    , m_swayTimer(0.0f)
+    , m_swayApplied(0.0f)
+    , m_hitFlashTimer(0.0f)
 {
     LoadVisuals(variant);
 }
@@ -95,6 +100,11 @@ void EnemyInterceptor::SetVisualVariant(int variant)
     LoadVisuals(variant);
 }
 
+void EnemyInterceptor::SetWaveBehavior(bool easy)
+{
+    m_easyMode = easy;
+}
+
 // ----------------------------------------------------------------------------
 // PickNewDestination
 // Random point inside the given bounds (world area or camera view).
@@ -150,6 +160,13 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
 {
     if (dt <= 0.0f || IsDestroyed()) return;
 
+    // Hit flash decay (visual only).
+    if (m_hitFlashTimer > 0.0f)
+    {
+        m_hitFlashTimer -= dt;
+        if (m_hitFlashTimer < 0.0f) m_hitFlashTimer = 0.0f;
+    }
+
     // --- Detection: same camera-visible-area latch as Enemy Type 1 ---
     if (playerDead)
     {
@@ -190,7 +207,8 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
                 m_shotRequested = true;
                 m_passDone = false; // burst consumed — wait for the next pass
             }
-            m_fireTimer = tune.fireInterval;
+            m_fireTimer = tune.fireInterval *
+                          (m_easyMode ? WAVE2_EASY_FIRE_MULT : 1.0f);
         }
     }
 
@@ -206,12 +224,20 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     {
         if (tune.moveMode == 0)
         {
-            // Torpedo Ship: unchanged follow-behind steering.
-            const float maxSpeed = playerAccelerating
+            // Torpedo Ship: follow-behind steering. In Wave-1 easy mode a
+            // slow sine sway is woven on top — the ship drifts gently left
+            // and right of its follow line instead of trailing dead astern.
+            float maxSpeed = playerAccelerating
                 ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
+            if (m_easyMode) maxSpeed *= WAVE2_EASY_SPEED_MULT;
+            // Wave enemies also get a hard ceiling below player pace — the
+            // follow headroom inside Steer would otherwise floor them near
+            // 550+ px/s while the player moves.
             velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
                                       playerFacing, m_followLane, maxSpeed,
-                                      worldWidth, worldHeight, radius);
+                                      worldWidth, worldHeight, radius,
+                                      m_easyMode ? FOLLOW_WAVE_SPEED_CAP
+                                                 : FOLLOW_SPEED_CEILING);
         }
         else if (tune.moveMode == 1)
         {
@@ -397,6 +423,23 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
 
+    // --- Wave-1 sway (Torpedo Ship, easy mode only): a slow horizontal
+    // weave applied as an incremental POSITION offset after steering.
+    // The previous velocity-nudge approach was invisible — the steering
+    // speed cap absorbed the extra velocity, so the ship's path barely
+    // changed. Shifting position directly guarantees a real left/right
+    // oscillation of ENEMY2_SWAY_AMP px around the follow path. Only the
+    // per-frame delta is applied, so the offset never accumulates; it is
+    // skipped while wandering so the roam behaviour stays untouched.
+    if (m_easyMode && m_isChasing && !playerDead)
+    {
+        m_swayTimer += dt;
+        const float sway = std::sin(m_swayTimer * ENEMY2_SWAY_FREQ) *
+                           ENEMY2_SWAY_AMP;
+        position.x += sway - m_swayApplied;
+        m_swayApplied = sway;
+    }
+
     // --- Hard safety clamp inside world bounds ---
     position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
     position.y = std::max(-worldHeight + radius, std::min(position.y, worldHeight - radius));
@@ -423,15 +466,33 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
 
 void EnemyInterceptor::Draw() const
 {
+    // Bright purple sprite flash on a non-lethal hit — fades back to the
+    // normal WHITE tint as the timer decays. Applied to every sprite layer
+    // (engine, hull, pods) through EnemyShipVisual's tint parameter.
+    const bool flashing = m_hitFlashTimer > 0.0f;
+    const Color tint = flashing
+        ? EnemyHitFlashTint(m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION)
+        : WHITE;
+
     if (m_visual.IsReady())
     {
         const float angle = std::atan2(m_facing.y, m_facing.x);
-        m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE);
+        m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE, tint);
+        if (flashing)
+        {
+            // DrawTexturePro tint only multiplies (darkens) — add a second
+            // additive pass so the sprite genuinely brightens purple.
+            BeginBlendMode(BLEND_ADDITIVE);
+            m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE, tint);
+            EndBlendMode();
+        }
         return;
     }
 
-    // Fallback: orange circle — distinct from red Type 1 and cyan player
-    DrawCircleV(position, radius, Color{ 255, 150, 50, 255 });
+    // Fallback: orange circle — distinct from red Type 1 and cyan player —
+    // flashes purple on hit like the sprite path.
+    DrawCircleV(position, radius,
+                flashing ? ENEMY_HIT_FLASH_TINT : Color{ 255, 150, 50, 255 });
     DrawCircleLinesV(position, radius, Color{ 150, 70, 20, 255 });
 }
 
@@ -450,15 +511,32 @@ void EnemyInterceptor::TakeDamage(float damageAmount)
         return;
     }
     m_health -= damageAmount;
-    if (m_health < 0.0f)
+    if (m_health <= 0.0f)
     {
-        m_health = 0.0f; // never negative — 0 HP means destroyed
+        m_health = 0.0f;   // never negative — 0 HP means destroyed
+        m_destroyed = true;
+    }
+}
+
+void EnemyInterceptor::Destroy()
+{
+    // Environmental kill (ram / mutual destruction): the hull is lost but
+    // m_health keeps whatever player damage it had already taken, so the
+    // respawn returns it wounded instead of at full HP.
+    m_destroyed = true;
+}
+
+void EnemyInterceptor::NotifyHit()
+{
+    if (!IsDestroyed())
+    {
+        m_hitFlashTimer = ENEMY_HIT_FLASH_DURATION;
     }
 }
 
 bool EnemyInterceptor::IsDestroyed() const
 {
-    return m_health <= 0.0f;
+    return m_destroyed || m_health <= 0.0f;
 }
 
 void EnemyInterceptor::ResetTo(Vector2 spawnPos)
@@ -474,18 +552,28 @@ void EnemyInterceptor::ResetTo(Vector2 spawnPos)
 
 void EnemyInterceptor::RespawnAt(Vector2 spawnPos)
 {
-    // Full respawn after destruction: fresh position, restored health,
-    // and a clean AI state (re-detects immediately inside the view).
+    // Respawn after destruction: fresh position and clean AI state
+    // (re-detects immediately inside the view). Health is preserved across
+    // ENVIRONMENTAL deaths (Destroy() left it untouched) so accumulated
+    // player damage carries over; only a genuine player kill — health at
+    // 0 — restores a fresh hull.
     position = spawnPos;
     m_destination = spawnPos;
     m_isChasing = false;
-    m_health = ENEMY2_MAX_HEALTH;
+    m_destroyed = false;
+    if (m_health <= 0.0f)
+    {
+        m_health = ENEMY2_MAX_HEALTH;
+    }
+    m_hitFlashTimer = 0.0f;
     m_passValid = false;
     m_passDone = false;
     m_passTimer = 0.0f;
     m_passSide = 1.0f;
     m_strafeTimer = ENEMY2_STRAFE_PERIOD;
     m_strafeSign = 1.0f;
+    m_swayTimer = 0.0f;   // Wave-1 sway phase restarts on each spawn
+    m_swayApplied = 0.0f; // and the positional offset starts from zero
     m_fireTimer = InterceptorFormTuningFor(m_visualVariant).fireInterval;
     m_follow.Reset();
 }

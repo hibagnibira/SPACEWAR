@@ -177,6 +177,9 @@ private:
         float   timer;  // seconds since spawn
         int     strip;  // index into the enemy destruction strip table
         float   scale;  // world pixels per source pixel
+        // >= 0 overrides the strip's baked startFrame (bomb finale needs
+        // Fighter Destruction from frame 3; enemy kills keep strip default).
+        int     startFrameOverride = -1;
     };
     std::vector<EnemyExplosion> m_enemyExplosions;
 
@@ -285,10 +288,43 @@ private:
     float m_enemy2FighterRespawnTimer;
     float m_bomberRespawnTimer; // Bomber (Type 3) respawn countdown
 
+    // Wave progression: Wave 1 fields three enemies — the Type 1 Fighter
+    // and Type 3 Bomber spawn together when the announcement ends, then
+    // the Type 2 Torpedo Ship appears the moment the Fighter is destroyed.
+    // The Bomber fights independently throughout; the wave completes only
+    // after ALL THREE are destroyed. Announcement is the intro stage
+    // (centered "WAVE n" text, no enemies); Finishing is the tail stage
+    // where the T1->T2 sequence is done and only the Bomber remains;
+    // Complete is terminal for now (Wave 2 is not implemented).
+    // m_waveNumber makes the announcement text data-driven for future waves.
+    enum class WaveStage { Announcement, Fighter, TorpedoShip, Finishing, Complete };
+    WaveStage m_wave1Stage;
+    int       m_waveNumber;
+    float     m_waveAnnouncementTimer; // seconds left on the intro text
+
+    // Wave-1 playtime: accumulates only while a wave stage is active —
+    // the intro countdown and respawn preparation are excluded. Frozen
+    // at genuine completion; the final MM:SS stays visible on the HUD.
+    float m_wave1Timer;
+    bool  m_wave1TimerRunning;
+
+    // Post-respawn preparation: armed once when the player respawns; while
+    // > 0 enemies hold position and cannot attack or deal contact damage.
+    float m_respawnPrepTimer;
+
     // Scoring: total score + per-type kill counters (persist across respawns)
     int m_score;
     int m_t1Kills;
     int m_t2Kills;
+
+    // Wave-1 genuine-kill tracking: set ONLY when the player's projectile
+    // lands the killing blow on the wave roster slot (Fighter / Torpedo
+    // Ship / Bomber). Environmental deaths — player rams, Bomber mutual
+    // destruction — never set these, so wave stages cannot advance on a
+    // non-player kill; the victim simply respawns and stays pending.
+    bool m_t1Defeated;
+    bool m_t2Defeated;
+    bool m_t3Defeated;
 
     // Internal helper to smoothly move camera.target toward m_player.m_position
     void UpdateCamera(float dt);
@@ -304,7 +340,12 @@ private:
     void SpawnAsteroidExplosion(Vector2 pos, float collisionReach);
     // enemyKind: 1 = Type 1, 2 = Type 2, 3 = Bomber; variant = skin index.
     void SpawnEnemyExplosion(Vector2 pos, int enemyKind, int variant, float drawSize);
+    // Bomb finale: Fighter Destruction strip (enemy 1 pack, index 0) played
+    // from frame 3, centered exactly on the detonation point.
+    void SpawnBombExplosion(Vector2 pos, float worldSize);
     void TriggerAsteroidExplosionSound(); // one-shot blast SFX, qualifying events only
+    void PlayEnemyShootSound();   // GameFX.cpp — shared enemy fire SFX (all forms)
+    void PlayStoneTouchSound();   // GameFX.cpp — shielded asteroid contact SFX
     void UpdateAsteroidRain(float dt);  // critical-health meteor spawning + flame emission
     void SpawnMeteor();                 // one falling rock above the camera view
     void DrawMeteorFlames() const;      // GameFX.cpp — flame trails behind meteors
@@ -324,6 +365,10 @@ private:
 
     // Projectile management
     void SpawnPlayerBullet();
+    // Close-range firing assist: returns the position of the closest live,
+    // enabled enemy within AUTO_TARGET_RANGE of the ship — evaluated once
+    // per shot, never continuously. False when nothing qualifies.
+    bool FindAutoTargetEnemy(Vector2& outPos) const;
     void UpdateBullets(float dt);
     // Critical-health suppression: while active, all enemies retreat
     // outside the camera view, cannot fire, and cannot respawn; in-flight
@@ -375,12 +420,26 @@ private:
     // Enemy spawn repositioning
     void RepositionEnemiesInView();
     bool TryFindEnemySpawnPos(Vector2 viewCenter, const std::vector<Vector2>& avoidPos,
-                              Vector2& outPos) const;
+                              Vector2& outPos,
+                              float asteroidClearance = 0.0f) const;
     void CheckEnemyPlayerContacts();
+    void ResolveBomberMutualDestruction(); // Bomber vs enemy/asteroid: both die
     void CheckBulletEnemyHits();
     void UpdateEnemyRespawns(float dt);
     void UpdateBomberRespawn(float dt);
+    void UpdateWave1(float dt); // Wave stage transitions + sequential spawn
+
+    // True while the Bomber (Type 3) may act: every stage after the
+    // announcement (it spawns alongside the Fighter and fights
+    // independently) and in the post-wave sandbox (Complete).
+    // Centralizes the stage check so every Bomber touchpoint stays consistent.
+    bool BomberActive() const;
     bool TryFindBomberSpawnPos(Vector2& outPos) const;
+    // Adds this hazard's repulsion contribution to `avoid` (Bomber steering
+    // hint) — weighted by proximity out to hazard radius + Bomber radius +
+    // BOMBER_AVOID_MARGIN.
+    void AccumulateBomberAvoidance(Vector2& avoid, Vector2 hazardPos,
+                                   float hazardRadius) const;
 
 public:
     Game(int screenWidth = 1280, int screenHeight = 720);

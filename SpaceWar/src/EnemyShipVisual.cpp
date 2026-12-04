@@ -85,7 +85,8 @@ void EnemyShipVisual::SetPodExtension(float extension01)
     m_podExtension = std::max(0.0f, std::min(1.0f, extension01));
 }
 
-void EnemyShipVisual::Draw(Vector2 center, float angleRad, float drawSize) const
+void EnemyShipVisual::Draw(Vector2 center, float angleRad, float drawSize,
+                           Color tint) const
 {
     if (!m_ready) return;
 
@@ -102,13 +103,13 @@ void EnemyShipVisual::Draw(Vector2 center, float angleRad, float drawSize) const
                                static_cast<float>(m_engine.height),
                                static_cast<float>(m_engine.height) };
     const Rectangle engineDst{ center.x - half, center.y - half, drawSize, drawSize };
-    DrawTexturePro(m_engine, engineSrc, engineDst, { 0.0f, 0.0f }, rotationDeg, WHITE);
+    DrawTexturePro(m_engine, engineSrc, engineDst, { 0.0f, 0.0f }, rotationDeg, tint);
 
     // --- Hull ---
     const Rectangle hullSrc{ 0.0f, 0.0f, static_cast<float>(m_hull.width),
                              static_cast<float>(m_hull.height) };
     const Rectangle hullDst{ center.x - half, center.y - half, drawSize, drawSize };
-    DrawTexturePro(m_hull, hullSrc, hullDst, { 0.0f, 0.0f }, rotationDeg, WHITE);
+    DrawTexturePro(m_hull, hullSrc, hullDst, { 0.0f, 0.0f }, rotationDeg, tint);
 
     // --- Pods (torpedo tubes etc.): slide toward the nose (-y in sprite
     // space) as m_podExtension grows. Offsets rotate with the ship exactly
@@ -136,7 +137,7 @@ void EnemyShipVisual::Draw(Vector2 center, float angleRad, float drawSize) const
             const Rectangle podDst{ world.x - pw * 0.5f, world.y - ph * 0.5f,
                                     pw, ph };
             DrawTexturePro(m_podTexture, podSrc, podDst, { 0.0f, 0.0f },
-                           rotationDeg, WHITE);
+                           rotationDeg, tint);
         }
     }
 }

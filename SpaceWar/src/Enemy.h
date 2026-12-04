@@ -24,8 +24,8 @@
 // ----------------------------------------------------------------------------
 // Enemy Movement Tuning (Milestone 2)
 // ----------------------------------------------------------------------------
-constexpr float ENEMY_SPEED_NORMAL = 320.0f;        // px/s — normal movement
-constexpr float ENEMY_SPEED_PLAYER_ACCEL = 450.0f;  // px/s — while player accelerates
+constexpr float ENEMY_SPEED_NORMAL = 200.0f;        // px/s — normal movement (was 320)
+constexpr float ENEMY_SPEED_PLAYER_ACCEL = 280.0f;  // px/s — while player accelerates (was 450)
 constexpr float ENEMY_ARRIVE_DISTANCE = 24.0f;  // px — pick a new wander target
 constexpr float ENEMY_BOUNDARY_MARGIN = 60.0f;  // px — inward-steer zone at edges
 constexpr float ENEMY_BOUNDARY_STEER = 1.5f;    // inward bias strength near edges
@@ -39,11 +39,11 @@ constexpr float ENEMY_SEPARATION_RESOLVE_SPEED = 300.0f; // px/s — smooth gap 
 
 // World-space width/height the hull sprite is drawn at (visual only —
 // collision still uses `radius`).
-constexpr float ENEMY_DRAW_SIZE = 60.0f;
+constexpr float ENEMY_DRAW_SIZE = 72.0f;  // was 60 — ~20% larger for visibility
 
 // Ranged attack: moderately fast plasma orbs, one at a time, rapid fire.
 constexpr float ENEMY_FIRE_INTERVAL = 0.8f;    // seconds between shots
-constexpr float ENEMY_PROJ_SPEED   = 640.0f;  // px/s — must catch a fleeing player
+constexpr float ENEMY_PROJ_SPEED   = 380.0f;  // px/s — must catch a fleeing player (was 640)
 
 // Alternating targeting modes (testing phase): shots cycle through
 // ENEMY1_PREDICT_CYCLE slots; the LAST ENEMY1_PREDICT_IN_CYCLE slots of
@@ -53,6 +53,12 @@ constexpr float ENEMY_PROJ_SPEED   = 640.0f;  // px/s — must catch a fleeing p
 // predictive-only = IN_CYCLE == CYCLE.
 constexpr int   ENEMY1_PREDICT_CYCLE    = 2;    // shots per targeting cycle
 constexpr int   ENEMY1_PREDICT_IN_CYCLE = 1;    // predictive shots per cycle
+
+// Wave-1 easy behavior (introductory pacing — NOT a health change):
+// longer fire cadence, slower movement, and current-position aim only
+// (no predictive lead). Scoped per-enemy via SetWaveBehavior.
+constexpr float WAVE_EASY_FIRE_MULT   = 2.0f;  // fire interval multiplier
+constexpr float WAVE_EASY_SPEED_MULT  = 0.75f; // movement speed multiplier
 
 // Predictive aim: lead the player by projectile travel time, capped so
 // long-range shots cannot over-anticipate. Stationary players produce
@@ -82,6 +88,7 @@ private:
     Vector2 m_destination;   // current random wander target
     bool    m_isChasing;     // true once the enemy has entered the camera view
     float   m_health;        // HP — enemy is destroyed at 0
+    bool    m_destroyed;     // set by Destroy() — collision death keeps m_health
     float   m_fireTimer;     // seconds until the next shot is ready
     bool    m_shotRequested; // one-frame flag: Game spawns a projectile when set
     Vector2 m_shotAimPoint;  // world point the next projectile flies toward
@@ -93,6 +100,8 @@ private:
     int     m_visualVariant;  // active skin-table index (destruction FX lookup)
     float   m_orbitDir;       // orbit/sweep direction (+1 / -1)
     float   m_sweepTimer;     // counts down to the next sweep flip (Torpedo)
+    bool    m_easyMode;       // Wave-1 pacing: slow, no predictive aim
+    float   m_hitFlashTimer;  // seconds of white flash remaining after a hit
 
     // Loads the hull/engine textures for a skin-table variant index.
     void LoadVisuals(int variant);
@@ -130,7 +139,15 @@ public:
 
     // Health: bullet damage entry point + destruction query
     void TakeDamage(float damageAmount);
+    // Environmental destruction (ram / mutual collision): marks the hull
+    // destroyed WITHOUT touching m_health, so accumulated player damage
+    // survives the respawn. TakeDamage remains the player-damage path.
+    void Destroy();
     bool IsDestroyed() const;
+
+    // Hit feedback: arms the brief purple sprite flash — Game calls this on
+    // each non-lethal player-projectile hit (visual only, ignored when dead).
+    void NotifyHit();
 
     // Reposition for (re)spawning inside the camera view
     void ResetTo(Vector2 spawnPos);
@@ -143,4 +160,9 @@ public:
 
     // Switches the rendered hull/engine variant (visual only).
     void SetVisualVariant(int variant);
+
+    // Configures introductory-wave pacing: slower movement, longer fire
+    // interval, and current-position aim only (no predictive lead). Set
+    // once by Game for wave enemies; persists across respawns.
+    void SetWaveBehavior(bool easy);
 };

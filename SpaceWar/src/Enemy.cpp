@@ -12,6 +12,7 @@ Enemy::Enemy(Vector2 spawnPos, float size, float followLane, int variant)
     , m_destination(spawnPos)   // first Update() immediately picks a real one
     , m_isChasing(false)
     , m_health(ENEMY_MAX_HEALTH)
+    , m_destroyed(false)
     , m_fireTimer(ENEMY_FIRE_INTERVAL)
     , m_shotRequested(false)
     , m_shotAimPoint{ 0.0f, 0.0f }
@@ -21,6 +22,8 @@ Enemy::Enemy(Vector2 spawnPos, float size, float followLane, int variant)
     , m_visualVariant(0)
     , m_orbitDir(1.0f)
     , m_sweepTimer(ENEMY1_ORBIT_SWEEP_PERIOD)
+    , m_easyMode(false)
+    , m_hitFlashTimer(0.0f)
 {
     LoadVisuals(variant);
 }
@@ -63,10 +66,10 @@ namespace
     const EnemyFormTuning ENEMY_FORM_TUNING[] = {
         // Fighter — unchanged follow-behind behaviour and fire cadence
         { ENEMY_FIRE_INTERVAL, 0, 0.0f,    0.0f,  0.0f  },
-        // Frigate — tight fast orbit, controlled fire
-        { 0.90f,               1, 330.0f,  0.90f, 320.0f },
+        // Frigate — tight orbit, controlled fire (speeds ~0.6x for easier combat)
+        { 0.90f,               1, 330.0f,  0.55f, 200.0f },
         // Torpedo Ship — wide slow orbit that periodically sweeps back
-        { 1.50f,               2, 560.0f,  0.50f, 280.0f },
+        { 1.50f,               2, 560.0f,  0.30f, 170.0f },
     };
     constexpr int ENEMY_FORM_COUNT = static_cast<int>(sizeof(ENEMY_FORM_TUNING) / sizeof(ENEMY_FORM_TUNING[0]));
 
@@ -116,6 +119,11 @@ void Enemy::SetVisualVariant(int variant)
     LoadVisuals(variant);
 }
 
+void Enemy::SetWaveBehavior(bool easy)
+{
+    m_easyMode = easy;
+}
+
 // ----------------------------------------------------------------------------
 // PickNewDestination
 // Random point inside the given bounds (world area or camera view).
@@ -143,6 +151,13 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
                    Vector2 otherEnemyPos, bool otherEnemyActive)
 {
     if (dt <= 0.0f || IsDestroyed()) return;
+
+    // Hit flash decay (visual only).
+    if (m_hitFlashTimer > 0.0f)
+    {
+        m_hitFlashTimer -= dt;
+        if (m_hitFlashTimer < 0.0f) m_hitFlashTimer = 0.0f;
+    }
 
     // --- Player detection: latches permanently on first entry into view ---
     // While the player is dead, chasing is suspended entirely: the latch
@@ -186,7 +201,8 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
                 m_shotAimPoint = ComputeShotAimPoint(playerPos, playerVelocity);
                 ++m_shotCount;
             }
-            m_fireTimer = FormTuning(m_visualVariant).fireInterval;
+            m_fireTimer = FormTuning(m_visualVariant).fireInterval *
+                          (m_easyMode ? WAVE_EASY_FIRE_MULT : 1.0f);
         }
     }
 
@@ -217,11 +233,17 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
         const EnemyFormTuning& tune = FormTuning(m_visualVariant);
         if (tune.moveMode == 0)
         {
-            const float maxSpeed = (playerAccelerating && !playerDead)
+            float maxSpeed = (playerAccelerating && !playerDead)
                 ? ENEMY_SPEED_PLAYER_ACCEL : ENEMY_SPEED_NORMAL;
+            if (m_easyMode) maxSpeed *= WAVE_EASY_SPEED_MULT;
+            // Wave enemies also get a hard ceiling below player pace — the
+            // follow headroom inside Steer would otherwise floor them near
+            // 550+ px/s while the player moves.
             velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
                                       playerFacing, m_followLane, maxSpeed,
-                                      worldWidth, worldHeight, radius);
+                                      worldWidth, worldHeight, radius,
+                                      m_easyMode ? FOLLOW_WAVE_SPEED_CAP
+                                                 : FOLLOW_SPEED_CEILING);
         }
         else
         {
@@ -441,6 +463,13 @@ Vector2 Enemy::OrbitVelocity(float dt, Vector2 playerPos, float orbitRadius,
 // ----------------------------------------------------------------------------
 Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) const
 {
+    // Wave-1 easy mode: no predictive lead — always aim at the player's
+    // current position so the introductory wave stays gentle.
+    if (m_easyMode)
+    {
+        return playerPos;
+    }
+
     const int slot = m_shotCount % ENEMY1_PREDICT_CYCLE;
     const bool predictive =
         slot >= (ENEMY1_PREDICT_CYCLE - ENEMY1_PREDICT_IN_CYCLE);
@@ -472,15 +501,33 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
 
 void Enemy::Draw() const
 {
+    // Bright purple sprite flash on a non-lethal hit — fades back to the
+    // normal WHITE tint as the timer decays. Applied to every sprite layer
+    // (engine, hull, pods) through EnemyShipVisual's tint parameter.
+    const bool flashing = m_hitFlashTimer > 0.0f;
+    const Color tint = flashing
+        ? EnemyHitFlashTint(m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION)
+        : WHITE;
+
     if (m_visual.IsReady())
     {
         const float angle = std::atan2(m_facing.y, m_facing.x);
-        m_visual.Draw(position, angle, ENEMY_DRAW_SIZE);
+        m_visual.Draw(position, angle, ENEMY_DRAW_SIZE, tint);
+        if (flashing)
+        {
+            // DrawTexturePro tint only multiplies (darkens) — add a second
+            // additive pass so the sprite genuinely brightens purple.
+            BeginBlendMode(BLEND_ADDITIVE);
+            m_visual.Draw(position, angle, ENEMY_DRAW_SIZE, tint);
+            EndBlendMode();
+        }
         return;
     }
 
-    // Fallback: red circle, clearly distinct from the cyan player ship
-    DrawCircleV(position, radius, Color{ 220, 60, 60, 255 });
+    // Fallback: red circle, clearly distinct from the cyan player ship —
+    // flashes purple on hit like the sprite path.
+    DrawCircleV(position, radius,
+                flashing ? ENEMY_HIT_FLASH_TINT : Color{ 220, 60, 60, 255 });
     DrawCircleLinesV(position, radius, Color{ 120, 20, 20, 255 });
 }
 
@@ -499,15 +546,32 @@ void Enemy::TakeDamage(float damageAmount)
         return;
     }
     m_health -= damageAmount;
-    if (m_health < 0.0f)
+    if (m_health <= 0.0f)
     {
-        m_health = 0.0f; // never negative — 0 HP means destroyed
+        m_health = 0.0f;   // never negative — 0 HP means destroyed
+        m_destroyed = true;
+    }
+}
+
+void Enemy::Destroy()
+{
+    // Environmental kill (ram / mutual destruction): the hull is lost but
+    // m_health keeps whatever player damage it had already taken, so the
+    // respawn returns it wounded instead of at full HP.
+    m_destroyed = true;
+}
+
+void Enemy::NotifyHit()
+{
+    if (!IsDestroyed())
+    {
+        m_hitFlashTimer = ENEMY_HIT_FLASH_DURATION;
     }
 }
 
 bool Enemy::IsDestroyed() const
 {
-    return m_health <= 0.0f;
+    return m_destroyed || m_health <= 0.0f;
 }
 
 void Enemy::ResetTo(Vector2 spawnPos)
@@ -521,12 +585,20 @@ void Enemy::ResetTo(Vector2 spawnPos)
 
 void Enemy::RespawnAt(Vector2 spawnPos)
 {
-    // Full respawn after destruction: fresh position, restored health,
-    // and a clean AI state (re-detects immediately inside the view).
+    // Respawn after destruction: fresh position and clean AI state
+    // (re-detects immediately inside the view). Health is preserved across
+    // ENVIRONMENTAL deaths (Destroy() left it untouched) so accumulated
+    // player damage carries over; only a genuine player kill — health at
+    // 0 — restores a fresh hull.
     position = spawnPos;
     m_destination = spawnPos;
     m_isChasing = false;
-    m_health = ENEMY_MAX_HEALTH;
+    m_destroyed = false;
+    if (m_health <= 0.0f)
+    {
+        m_health = ENEMY_MAX_HEALTH;
+    }
+    m_hitFlashTimer = 0.0f;
     m_follow.Reset();
     m_shotCount = 0;       // restart the targeting-mode cycle cleanly
     m_sweepTimer = ENEMY1_ORBIT_SWEEP_PERIOD; // fresh sweep phase on respawn
