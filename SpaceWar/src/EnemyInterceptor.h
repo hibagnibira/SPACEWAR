@@ -41,24 +41,26 @@ constexpr float ENEMY2_FIRE_INTERVAL = 0.55f;   // seconds between shots
 constexpr float ENEMY2_PROJ_SPEED   = 480.0f; // px/s — noticeably faster than Type 1 (was 800)
 
 // Type 2 form tuning (variant-indexed in EnemyInterceptor.cpp):
-//   Frigate — flanker passes; short aimed burst only after a pass completes.
+//   Frigate — short aimed burst on a slightly longer cadence.
 constexpr float ENEMY2_FRIGATE_FIRE_INTERVAL = 0.9f;  // s between bursts
-constexpr float ENEMY2_FLANK_SPEED    = 270.0f;      // px/s on the pass run (was 430)
-constexpr float ENEMY2_FLANK_OFFSET   = 420.0f;      // px — lateral offset of pass waypoint
-constexpr float ENEMY2_PASS_BEYOND    = 350.0f;      // px — waypoint past the player
-constexpr float ENEMY2_PASS_ARRIVE    = 80.0f;       // px — waypoint reached
-constexpr float ENEMY2_PASS_TIMEOUT   = 5.0f;        // s before a pass is forced to end
-//   Fighter — loose follow with a periodic perpendicular strafe, quick shots.
+//   Fighter — quick single shots.
 constexpr float ENEMY2_FIGHTER_FIRE_INTERVAL = 0.5f; // s between single shots
-constexpr float ENEMY2_STRAFE_AMP     = 90.0f;       // px/s lateral oscillation (was 140)
-constexpr float ENEMY2_STRAFE_PERIOD  = 0.9f;        // s per strafe direction
 
-// Wave-1 easy behavior + Torpedo Ship sway (introductory pacing — scoped
-// per-enemy via SetWaveBehavior, never applied to other waves/forms):
+// All Type 2 forms share ONE movement while chasing: FollowSteering
+// pursuit behind the player — smooth, continuous, no passes/strafe/
+// zigzag/wander in combat. Individual identity lives in projectile
+// type, fire cadence, burst count, and hull visuals.
+
+// Wave-1 easy behavior (introductory pacing — scoped per-enemy via
+// SetWaveBehavior, never applied to other waves/forms):
 constexpr float WAVE2_EASY_FIRE_MULT  = 2.0f;   // fire interval multiplier
 constexpr float WAVE2_EASY_SPEED_MULT = 0.7f;   // movement speed multiplier
-constexpr float ENEMY2_SWAY_AMP       = 300.0f; // px — horizontal weave amplitude
-constexpr float ENEMY2_SWAY_FREQ      = 0.8f;   // rad/s — slow ~8s weave period
+
+// Wave-2 pacing: a touch gentler than the normal profile — slightly
+// slower movement and a longer gap between shots. Scoped per-enemy via
+// SetWaveBehavior; Wave 1 and sandbox are unaffected.
+constexpr float WAVE2_T2_SPEED_MULT = 0.9f;  // movement speed multiplier
+constexpr float WAVE2_T2_FIRE_MULT  = 1.3f;  // fire interval multiplier
 
 // World-space width/height the hull sprite is drawn at (visual only).
 constexpr float ENEMY2_DRAW_SIZE = 70.0f; // was 58 — ~20% larger for visibility
@@ -83,36 +85,16 @@ private:
     FollowSteering m_follow;  // shared follow-behind movement state
     int     m_visualVariant;  // active skin-table index (destruction FX lookup)
 
-    // Flanker pass state (Frigate form): a world-space flank point the ship
-    // flies through to make a pass, refreshed on arrival/timeout.
-    Vector2 m_passTarget;
-    bool    m_passValid;
-    bool    m_passDone;      // a pass just completed — gates the burst shot
-    float   m_passTimer;     // seconds until the current pass is forced to end
-    float   m_passSide;      // +1/-1 — alternates which flank the pass uses
-
-    // Evasive strafe state (Fighter form): perpendicular oscillation while
-    // following, direction flips on a fixed period.
-    float   m_strafeTimer;
-    float   m_strafeSign;
-
-    // Wave-1 pacing: slower fire/movement plus a slow horizontal sway woven
-    // into the follow path (Torpedo Ship). m_swayTimer drives the sine phase
-    // and m_swayApplied stores the last applied positional offset so only
-    // its per-frame delta displaces the ship — the weave never accumulates.
-    bool    m_easyMode;
-    float   m_swayTimer;
-    float   m_swayApplied;
+    // Wave pacing: 0 = normal, 1 = Wave-1 easy, 2 = Wave-2 tuned.
+    int     m_waveLevel;
 
     float   m_hitFlashTimer;  // seconds of white flash remaining after a hit
+    Color   m_hitFlashColor;  // flash target tint — white for every enemy
 
     void PickNewDestination(float minX, float minY, float maxX, float maxY);
 
     // Loads the hull/engine textures for a skin-table variant index.
     void LoadVisuals(int variant);
-
-    // Chooses the next flank waypoint for a pass (Frigate form only).
-    void PickFlankPass(Vector2 playerPos);
 
 public:
     // followLane: lateral offset (px) of this enemy's follow slot behind the
@@ -139,9 +121,13 @@ public:
     void Destroy();
     bool IsDestroyed() const;
 
-    // Hit feedback: arms the brief purple sprite flash — Game calls this on
+    // Hit feedback: arms the brief sprite flash — Game calls this on
     // each non-lethal player-projectile hit (visual only, ignored when dead).
     void NotifyHit();
+
+    // Switches the hit flash to white (Wave-2 feedback). Persists across
+    // respawns; the flash tint defaults to white.
+    void UseWhiteHitFlash();
 
     // Reposition for (re)spawning inside the camera view
     void ResetTo(Vector2 spawnPos);
@@ -155,8 +141,9 @@ public:
     // Switches the rendered hull/engine variant (visual only).
     void SetVisualVariant(int variant);
 
-    // Configures introductory-wave pacing: slower fire/movement and, for
-    // the Torpedo Ship, a slow horizontal sway woven into the follow path.
-    // Set once by Game for wave enemies; persists across respawns.
-    void SetWaveBehavior(bool easy);
+    // Configures wave pacing: 0 = normal, 1 = Wave-1 easy (slower
+    // fire/movement and, for the Torpedo Ship, a slow horizontal sway
+    // woven into the follow path), 2 = Wave-2 tuned. Set once by Game
+    // for wave enemies; persists across respawns.
+    void SetWaveBehavior(int waveLevel);
 };

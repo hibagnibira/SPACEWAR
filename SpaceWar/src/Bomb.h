@@ -65,6 +65,7 @@ private:
     bool    m_detonated;
     bool    m_finished;
     float   m_age;               // seconds since launch (sound cue timing)
+    float   m_airTime;           // >0: max flight seconds before detonation starts (-1 = off)
     bool    m_launchSoundPlayed; // bomb throw + magic_spell, once at launch
     bool    m_shimmerPlayed;     // magic_shimmer, once mid-flight
     bool    m_warningSoundPlayed;// magic_chorus + fairy_sound, once on arrival
@@ -76,7 +77,11 @@ private:
     void DrawBurst(float progress) const;
 
 public:
-    Bomb(Vector2 spawnPos, Vector2 targetPos, float speed = BOMB_SPEED);
+    // airTime > 0 caps the flight: if the bomb is still travelling when
+    // its air time runs out, the detonation sequence starts at its current
+    // position (Wave-3 bombs use a 2s fuse).
+    Bomb(Vector2 spawnPos, Vector2 targetPos, float speed = BOMB_SPEED,
+         float airTime = -1.0f);
 
     void Update(float dt);
     void Draw() const;
@@ -91,6 +96,14 @@ public:
 
     // True if worldPos lies inside (or on) the explosion radius.
     bool IsInsideBlast(Vector2 worldPos) const;
+
+    // True if worldPos lies within radius of the bomb's CURRENT position
+    // (any phase) — used by the Wave-4 Energy Wave clearance.
+    bool WithinRadius(Vector2 worldPos, float radius) const;
+
+    // Removes the bomb without detonating — same end state as natural
+    // expiry (m_finished), so Game's sweep erases it next update.
+    void Destroy();
 
     // Applies blast damage through the player's damage path. The bomb's
     // locked travel direction feeds the directional-shield check, so

@@ -5,6 +5,7 @@
 //              and rendering logic are entirely self-contained.
 // ============================================================================
 #include "Player.h"
+#include "UnlockProgress.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -237,7 +238,8 @@ static inline Vector2 RotateLocalPoint(Vector2 point, float angleRadians)
 // Constructor
 // Initializes the spaceship's internal state completely at creation.
 // ----------------------------------------------------------------------------
-Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
+Player::Player(Vector2 startPosition, float worldWidth, float worldHeight,
+               const UnlockProgress* sessionUnlocks)
     : m_position(startPosition)
     , m_velocity{ 0.0f, 0.0f }
     , m_rotation(0.0f)
@@ -269,6 +271,8 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight)
     , m_stoneShieldFade(0.0f)
     , m_boostShieldFade(0.0f)
     , m_dirShieldFade(0.0f)
+    , m_eShieldUnlocked(false)
+    , m_sessionUnlocks(sessionUnlocks)
     , m_weapon(WeaponType::None) // standalone hull until a weapon key is pressed
     , m_weaponFrame(0)
     , m_weaponTimer(0.0f)
@@ -972,9 +976,11 @@ void Player::Update(float dt, const Camera2D& camera)
     // ------------------------------------------------------------------------
     // 2. Acceleration Energy & Activation (Space = single press)
     // ------------------------------------------------------------------------
-    // Space only activates when the energy bar is completely full.
+    // Space only activates when the energy bar is completely full AND the
+    // Acceleration Bar session reward is unlocked (Wave-2 completion).
     // Once active it runs until energy hits 0 — no holding required.
-    if (IsKeyPressed(KEY_SPACE) && !m_isAccelerating && m_energy >= ENERGY_MAX)
+    if (IsKeyPressed(KEY_SPACE) && AccelerationAllowed() &&
+        !m_isAccelerating && m_energy >= ENERGY_MAX)
     {
         m_isAccelerating = true;
     }
@@ -1083,8 +1089,9 @@ void Player::Update(float dt, const Camera2D& camera)
             m_shootingTogglePending = false;
             m_lastClickTime = -1.0;
 
-            // Same activation rule as Space: full energy, not already active
-            if (!m_isAccelerating && m_energy >= ENERGY_MAX)
+            // Same activation rule as Space: unlocked reward, full energy,
+            // not already active
+            if (AccelerationAllowed() && !m_isAccelerating && m_energy >= ENERGY_MAX)
             {
                 m_isAccelerating = true;
             }
@@ -1106,6 +1113,9 @@ void Player::Update(float dt, const Camera2D& camera)
     }
 
     // Weapon selection: 3=AutoCannon, 4=BigSpaceGun, 5=Rocket, 6=Zapper.
+    // Key 5 is the Wave-2 reward: it selects the Rocket only while the
+    // Weapon5 session unlock is held — before genuine Wave-2 completion
+    // the press is ignored and the current weapon stays selected.
     // Switching weapons cancels any pending rocket burst so follow-up
     // shots can't fire from the wrong weapon's muzzles.
     if (IsKeyPressed(KEY_THREE))
@@ -1116,7 +1126,7 @@ void Player::Update(float dt, const Camera2D& camera)
     {
         m_weapon = WeaponType::BigSpaceGun;
     }
-    else if (IsKeyPressed(KEY_FIVE))
+    else if (IsKeyPressed(KEY_FIVE) && Weapon5Allowed())
     {
         m_weapon = WeaponType::Rocket;
     }
@@ -1132,9 +1142,10 @@ void Player::Update(float dt, const Camera2D& camera)
     }
 
     // E key: directional front+side shield. 4s active, then an 8s cooldown
-    // that runs independently of the boost energy system. Blocked while the
-    // shield is already active or still cooling down.
-    if (IsKeyPressed(KEY_E) &&
+    // that runs independently of the boost energy system. Locked until the
+    // Wave-1 completion reward calls UnlockDirectionalShield(); blocked
+    // while the shield is already active or still cooling down.
+    if (IsKeyPressed(KEY_E) && m_eShieldUnlocked &&
         m_directionalShieldTimer <= 0.0f && m_directionalCooldown <= 0.0f)
     {
         m_directionalShieldTimer = DIR_SHIELD_DURATION;
@@ -1296,6 +1307,42 @@ void Player::ActivateStoneShield(float healAmount)
     // evenly across the shield's 10-second lifetime (rate = amount / 10s).
     m_stoneHealPool = healAmount;
     m_stoneHealRate = healAmount / STONE_SHIELD_DURATION;
+}
+
+// ----------------------------------------------------------------------------
+// UnlockDirectionalShield
+// Wave-1 completion reward: flips the gate on the E-key directional shield.
+// The shield's own duration/cooldown/blocking/animation/sound logic is
+// entirely unchanged — this only controls whether KEY_E may activate it.
+// ----------------------------------------------------------------------------
+void Player::UnlockDirectionalShield()
+{
+    m_eShieldUnlocked = true;
+}
+
+// ----------------------------------------------------------------------------
+// AccelerationAllowed
+// Wave-2 completion reward gate: the Acceleration Bar (SPACE key and
+// double-click activation) stays unavailable until the session unlock
+// registry records the reward. A null registry (standalone construction)
+// means nothing is unlocked.
+// ----------------------------------------------------------------------------
+bool Player::AccelerationAllowed() const
+{
+    return m_sessionUnlocks != nullptr &&
+           m_sessionUnlocks->IsUnlocked(SessionReward::AccelerationBar);
+}
+
+// ----------------------------------------------------------------------------
+// Weapon5Allowed
+// Wave-2 completion reward gate: the Rocket (selected with key 5) stays
+// unavailable until the session unlock registry records Weapon 5. A null
+// registry (standalone construction) means nothing is unlocked.
+// ----------------------------------------------------------------------------
+bool Player::Weapon5Allowed() const
+{
+    return m_sessionUnlocks != nullptr &&
+           m_sessionUnlocks->IsUnlocked(SessionReward::Weapon5);
 }
 
 // ----------------------------------------------------------------------------

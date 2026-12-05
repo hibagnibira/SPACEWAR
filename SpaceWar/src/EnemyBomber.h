@@ -36,10 +36,26 @@ constexpr float ENEMY3_MAX_HEALTH = 8.0f;       // HP — destroyed at 0
 constexpr float ENEMY3_ATTACK_INTERVAL = 3.5f;  // seconds between bomb launches
 constexpr float ENEMY3_ATTACK_RANGE    = 900.0f;// px — max distance to the player
 
-// Wave-1 Bomber tuning (introductory pacing — scoped per-enemy via
+// Wave Bomber tuning (introductory pacing — scoped per-enemy via
 // SetWaveBehavior, never applied to other waves/forms):
-constexpr float ENEMY3_WAVE_ATTACK_INTERVAL = 6.0f;  // s — exactly one bomb per cycle
-constexpr float ENEMY3_WAVE_VIEW_MARGIN     = 180.0f;// px — wander bounds = camera view + this
+constexpr float ENEMY3_WAVE_ATTACK_INTERVAL  = 6.0f;  // s — Wave 1: one bomb per cycle
+constexpr float ENEMY3_WAVE2_ATTACK_INTERVAL = 5.0f;  // s — Wave 2: slightly faster cadence
+constexpr float ENEMY3_WAVE_VIEW_MARGIN      = 180.0f;// px — wander bounds = camera view + this
+
+// Wave 3 Bomber modes (two independent bombers):
+//   level 3 — Environmental Bomber: one random-position bomb every 4s.
+//   level 4 — Targeted Bomber: one 3-bomb sequence every 6s; each bomb
+//             locks the player's position at its own launch moment.
+// Wave 4 Bomber mode:
+//   level 5 — Tactical Bomber: one bomb every 3s; Game picks the target
+//             method (current or predicted position) per launch.
+// All use 2s fused bombs (airTime) — see Bomb's ctor.
+constexpr float ENEMY3_W3_ENV_INTERVAL   = 4.0f;  // s — environmental cadence
+constexpr float ENEMY3_W3_TARGET_INTERVAL = 6.0f; // s — targeted cycle
+constexpr float ENEMY3_W3_SEQ_GAP        = 0.45f; // s between sequence bombs
+constexpr int   ENEMY3_W3_SEQ_COUNT      = 3;     // bombs per targeted cycle
+constexpr float ENEMY3_W3_BOMB_AIRTIME   = 2.0f;  // s — fused bomb air time
+constexpr float ENEMY3_W4_ATTACK_INTERVAL = 2.0f; // s — Wave 4 attack cadence
 
 // World-space width/height the hull sprite is drawn at (visual only).
 constexpr float ENEMY3_DRAW_SIZE = 86.0f; // was 72 — ~20% larger for visibility
@@ -73,11 +89,15 @@ private:
     Vector2 m_facing;        // render-only: last movement direction (unit-ish)
     EnemyShipVisual m_visual; // hull + engine sprite for the active variant
     int     m_visualVariant;  // active skin-table index (destruction FX lookup)
-    bool    m_waveMode;       // Wave-1 pacing: camera-bounded wander, 6s bombs
+    int     m_waveLevel;      // 0 = sandbox, 1 = W1, 2 = W2, 3 = W3 env,
+                              // 4 = W3 targeted, 5 = W4 tactical
+    int     m_seqLaunched;    // targeted mode: bombs already fired this cycle
+    float   m_seqTimer;       // targeted mode: countdown to the next sequence bomb
     Vector2 m_avoidSmooth;    // exponentially-smoothed hazard repulsion
     Vector2 m_heading;        // smoothed travel direction (turn-rate limited)
     Vector2 m_homePos;        // spawn anchor — center of the wander region
     float   m_hitFlashTimer;  // seconds of white flash remaining after a hit
+    Color   m_hitFlashColor;  // flash target tint — white for every enemy
 
     // Loads the hull/engine textures for a skin-table variant index.
     void LoadVisuals(int variant);
@@ -112,9 +132,13 @@ public:
     void Destroy();
     bool IsDestroyed() const;
 
-    // Hit feedback: arms the brief purple sprite flash — Game calls this on
+    // Hit feedback: arms the brief sprite flash — Game calls this on
     // each non-lethal player-projectile hit (visual only, ignored when dead).
     void NotifyHit();
+
+    // Switches the hit flash to white (Wave-2 feedback). Persists across
+    // respawns; the flash tint defaults to white.
+    void UseWhiteHitFlash();
 
     // Reposition for initial world spawn (Phase 2): new position + fresh
     // wander destination. Health and state are preserved.
@@ -124,12 +148,19 @@ public:
     // health, and a clean wander state — behaves like a new Bomber.
     void RespawnAt(Vector2 spawnPos);
 
+    // Pushes the next scheduled bomb attack `seconds` further out without
+    // changing the wave's attack interval — used to desynchronize
+    // same-cadence bombers so their salvos don't fire in lockstep.
+    void DelayNextAttack(float seconds);
+
     // Switches the rendered hull/engine variant (visual only).
     void SetVisualVariant(int variant);
 
-    // Configures introductory-wave pacing: wander stays inside the camera
-    // view (plus a small margin), keep-away is suspended, and bombs launch
-    // on a fixed 6s cadence regardless of range. Set once by Game for wave
-    // enemies; persists across respawns.
-    void SetWaveBehavior(bool wave);
+    // Configures wave pacing: wander stays inside the camera view (plus a
+    // small margin), keep-away is suspended, and bombs launch on a fixed
+    // cadence regardless of range — 6s for waveLevel 1, 5s for 2, 4s
+    // single environmental bombs for 3, a 3-bomb targeted sequence
+    // every 6s for 4, and a single bomb every 3s for 5. Set once by Game;
+    // persists across respawns.
+    void SetWaveBehavior(int waveLevel);
 };

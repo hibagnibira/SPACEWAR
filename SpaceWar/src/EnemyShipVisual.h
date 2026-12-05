@@ -24,23 +24,24 @@
 #include "raylib.h"
 #include <vector>
 
-// Hit feedback: a damaged-but-living enemy flashes bright purple for this
-// many seconds. Set via each enemy's NotifyHit() on a non-lethal
+// Hit feedback: a damaged-but-living enemy flashes white for this many
+// seconds. Set via each enemy's NotifyHit() on a non-lethal
 // player-projectile hit, decayed in Update, applied as a sprite tint in
 // Draw — visual only, the hull always returns to WHITE afterwards.
 constexpr float ENEMY_HIT_FLASH_DURATION = 0.15f; // seconds
-constexpr Color  ENEMY_HIT_FLASH_TINT    = { 200, 60, 255, 255 }; // bright purple
+constexpr Color  ENEMY_HIT_FLASH_TINT    = { 255, 255, 255, 255 }; // white
 
 // Maps a flash fraction (1 at hit -> 0 after decay) to a sprite tint:
-// WHITE at 0, ENEMY_HIT_FLASH_TINT at 1. Shared by all enemy classes.
-inline Color EnemyHitFlashTint(float flashFrac01)
+// WHITE at 0, the target flash color at 1. Shared by all enemy classes —
+// every enemy flashes white on a player-projectile hit.
+inline Color EnemyHitFlashTint(float flashFrac01, Color target = ENEMY_HIT_FLASH_TINT)
 {
     if (flashFrac01 < 0.0f) flashFrac01 = 0.0f;
     if (flashFrac01 > 1.0f) flashFrac01 = 1.0f;
     return Color{
-        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.r - 255.0f) * flashFrac01),
-        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.g - 255.0f) * flashFrac01),
-        static_cast<unsigned char>(255.0f + (ENEMY_HIT_FLASH_TINT.b - 255.0f) * flashFrac01),
+        static_cast<unsigned char>(255.0f + (target.r - 255.0f) * flashFrac01),
+        static_cast<unsigned char>(255.0f + (target.g - 255.0f) * flashFrac01),
+        static_cast<unsigned char>(255.0f + (target.b - 255.0f) * flashFrac01),
         255 };
 }
 

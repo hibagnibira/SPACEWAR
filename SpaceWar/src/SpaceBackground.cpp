@@ -357,12 +357,20 @@ void SpaceBackground::DrawTiledLayer(Texture2D texture, float tileWorldSize,
     const float driftX = drift.x * m_animTime;
     const float driftY = drift.y * m_animTime;
 
-    const float startX = std::floor((centerLX - halfViewW - tileWorldSize) / tileWorldSize)
+    // Tiles are DRAWN at (lx + drift + offset), so the layer-space window
+    // that lands on screen is centered at centerL - drift, NOT centerL.
+    // m_animTime grows for the whole session: without this correction the
+    // drawn grid slides away from the loop bounds and the layer visibly
+    // erodes to the blue backdrop after a few minutes of play.
+    const float viewCenterLX = centerLX - driftX;
+    const float viewCenterLY = centerLY - driftY;
+
+    const float startX = std::floor((viewCenterLX - halfViewW - tileWorldSize) / tileWorldSize)
                          * tileWorldSize;
-    const float startY = std::floor((centerLY - halfViewH - tileWorldSize) / tileWorldSize)
+    const float startY = std::floor((viewCenterLY - halfViewH - tileWorldSize) / tileWorldSize)
                          * tileWorldSize;
-    const float endX = centerLX + halfViewW + tileWorldSize;
-    const float endY = centerLY + halfViewH + tileWorldSize;
+    const float endX = viewCenterLX + halfViewW + tileWorldSize;
+    const float endY = viewCenterLY + halfViewH + tileWorldSize;
 
     for (float lx = startX; lx < endX; lx += tileWorldSize)
     {

@@ -21,11 +21,14 @@ EnemyBomber::EnemyBomber(Vector2 spawnPos, float size)
     , m_bombRequested(false)
     , m_facing{ 1.0f, 0.0f }
     , m_visualVariant(0)
-    , m_waveMode(false)
+    , m_waveLevel(0)
+    , m_seqLaunched(0)
+    , m_seqTimer(0.0f)
     , m_avoidSmooth{ 0.0f, 0.0f }
     , m_heading{ 1.0f, 0.0f }
     , m_homePos(spawnPos)
     , m_hitFlashTimer(0.0f)
+    , m_hitFlashColor(ENEMY_HIT_FLASH_TINT)
 {
     LoadVisuals(0);
 }
@@ -71,9 +74,26 @@ void EnemyBomber::SetVisualVariant(int variant)
     LoadVisuals(variant);
 }
 
-void EnemyBomber::SetWaveBehavior(bool wave)
+void EnemyBomber::SetWaveBehavior(int waveLevel)
 {
-    m_waveMode = wave;
+    m_waveLevel = waveLevel;
+}
+
+namespace
+{
+    // Bomb cadence for the active wave level: Wave 2 bombs slightly
+    // faster than Wave 1; Wave 3 splits into a 4s environmental bomber
+    // and a 6s targeted-sequence bomber; Wave 4's tactical bomber attacks
+    // every 3s; sandbox uses the ranged interval.
+    float BomberAttackInterval(int waveLevel)
+    {
+        return waveLevel == 5 ? ENEMY3_W4_ATTACK_INTERVAL
+             : waveLevel == 4 ? ENEMY3_W3_TARGET_INTERVAL
+             : waveLevel == 3 ? ENEMY3_W3_ENV_INTERVAL
+             : waveLevel == 2 ? ENEMY3_WAVE2_ATTACK_INTERVAL
+             : waveLevel == 1 ? ENEMY3_WAVE_ATTACK_INTERVAL
+                              : ENEMY3_ATTACK_INTERVAL;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -117,7 +137,7 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, const Camera2D& camera,
     // still use the symmetric worldWidth/worldHeight half-extents as a
     // safety net.
     float minX, minY, maxX, maxY;
-    if (m_waveMode)
+    if (m_waveLevel != 0)
     {
         const float halfViewW = camera.offset.x / camera.zoom;
         const float halfViewH = camera.offset.y / camera.zoom;
@@ -190,16 +210,52 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, const Camera2D& camera,
     // the player) so the 6s cadence is exact. This is the ONLY place
     // playerPos influences Update — attack gating, never movement.
     // Game reads m_bombRequested (friendship) and spawns the actual Bomb. ---
-    const bool canAttack = m_waveMode ? !playerDead
-                                      : (!playerDead && pdist < ENEMY3_ATTACK_RANGE);
+    const bool canAttack = m_waveLevel != 0 ? !playerDead
+                                            : (!playerDead && pdist < ENEMY3_ATTACK_RANGE);
     if (canAttack)
     {
-        m_attackTimer -= dt;
-        if (m_attackTimer <= 0.0f)
+        if (m_waveLevel == 4)
         {
-            m_bombRequested = true;
-            m_attackTimer = m_waveMode ? ENEMY3_WAVE_ATTACK_INTERVAL
-                                       : ENEMY3_ATTACK_INTERVAL;
+            // Targeted Bomber (Wave 3): every 6s a 3-bomb sequence fires —
+            // the cycle timer restarts when the FIRST bomb launches, and
+            // the remaining two follow on ENEMY3_W3_SEQ_GAP spacing. Each
+            // m_bombRequested pulse makes Game snapshot the player's
+            // position AT THAT launch, so the three bombs never share a
+            // target and never home — the Bomb's trajectory locks on launch.
+            if (m_seqLaunched > 0 && m_seqLaunched < ENEMY3_W3_SEQ_COUNT)
+            {
+                m_seqTimer -= dt;
+                if (m_seqTimer <= 0.0f)
+                {
+                    m_bombRequested = true;
+                    ++m_seqLaunched;
+                    m_seqTimer = ENEMY3_W3_SEQ_GAP;
+                }
+            }
+            if (m_seqLaunched >= ENEMY3_W3_SEQ_COUNT)
+            {
+                m_seqLaunched = 0; // sequence complete — idle until next cycle
+            }
+            if (m_seqLaunched == 0)
+            {
+                m_attackTimer -= dt;
+                if (m_attackTimer <= 0.0f)
+                {
+                    m_bombRequested = true;   // bomb 1 of the sequence
+                    m_seqLaunched = 1;
+                    m_seqTimer = ENEMY3_W3_SEQ_GAP;
+                    m_attackTimer = BomberAttackInterval(m_waveLevel);
+                }
+            }
+        }
+        else
+        {
+            m_attackTimer -= dt;
+            if (m_attackTimer <= 0.0f)
+            {
+                m_bombRequested = true;
+                m_attackTimer = BomberAttackInterval(m_waveLevel);
+            }
         }
     }
 
@@ -259,7 +315,7 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, const Camera2D& camera,
 
     // --- Hard safety clamp: world bounds normally; the wave wander bounds
     // (view + margin) in wave mode so the ship can never be lost. ---
-    if (m_waveMode)
+    if (m_waveLevel != 0)
     {
         position.x = std::max(minX + radius, std::min(position.x, maxX - radius));
         position.y = std::max(minY + radius, std::min(position.y, maxY - radius));
@@ -273,13 +329,13 @@ void EnemyBomber::Update(float dt, Vector2 playerPos, const Camera2D& camera,
 
 void EnemyBomber::Draw() const
 {
-    // Bright purple sprite flash on a non-lethal hit — fades back to the
+    // White sprite flash on a non-lethal hit — fades back to the
     // normal WHITE tint as the timer decays. Applied to every sprite layer
     // (engine, hull, pods) through EnemyShipVisual's tint parameter.
     const bool flashing = m_hitFlashTimer > 0.0f;
-    const Color tint = flashing
-        ? EnemyHitFlashTint(m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION)
-        : WHITE;
+    const float flashFrac = flashing
+        ? m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION : 0.0f;
+    const Color tint = EnemyHitFlashTint(flashFrac, m_hitFlashColor);
 
     if (m_visual.IsReady())
     {
@@ -288,21 +344,24 @@ void EnemyBomber::Draw() const
         if (flashing)
         {
             // DrawTexturePro tint only multiplies (darkens) — add a second
-            // additive pass so the sprite genuinely brightens purple.
+            // additive pass so the sprite genuinely brightens. Alpha fades
+            // with the flash fraction so the glow decays smoothly.
+            Color addTint = tint;
+            addTint.a = static_cast<unsigned char>(255.0f * flashFrac);
             BeginBlendMode(BLEND_ADDITIVE);
-            m_visual.Draw(position, angle, ENEMY3_DRAW_SIZE, tint);
+            m_visual.Draw(position, angle, ENEMY3_DRAW_SIZE, addTint);
             EndBlendMode();
         }
         return;
     }
 
     // Fallback: purple triangle — distinct from red/orange Type 1/2 circles —
-    // flashes bright purple on hit like the sprite path.
+    // flashes the hit color like the sprite path.
     const Vector2 p1 = { position.x, position.y - radius * 1.3f };
     const Vector2 p2 = { position.x - radius, position.y + radius };
     const Vector2 p3 = { position.x + radius, position.y + radius };
     DrawTriangle(p1, p2, p3,
-                 flashing ? ENEMY_HIT_FLASH_TINT : Color{ 170, 80, 220, 255 });
+                 flashing ? m_hitFlashColor : Color{ 170, 80, 220, 255 });
     DrawTriangleLines(p1, p2, p3, Color{ 90, 30, 130, 255 });
 }
 
@@ -344,6 +403,11 @@ void EnemyBomber::NotifyHit()
     }
 }
 
+void EnemyBomber::UseWhiteHitFlash()
+{
+    m_hitFlashColor = WHITE;
+}
+
 bool EnemyBomber::IsDestroyed() const
 {
     return m_destroyed || m_health <= 0.0f;
@@ -368,7 +432,7 @@ void EnemyBomber::ResetTo(Vector2 spawnPos)
 void EnemyBomber::RespawnAt(Vector2 spawnPos)
 {
     // Respawn after destruction: new world position and clean wander
-    // state — behaves like a new Bomber, with m_waveMode preserved by the
+    // state — behaves like a new Bomber, with m_waveLevel preserved by the
     // caller. Health is preserved across ENVIRONMENTAL deaths (Destroy()
     // left it untouched) so accumulated player damage carries over; only
     // a genuine player kill — health at 0 — restores a fresh hull.
@@ -383,9 +447,20 @@ void EnemyBomber::RespawnAt(Vector2 spawnPos)
     }
     m_hitFlashTimer = 0.0f;
     // Fresh bomber: first bomb after one full interval of the active mode.
-    m_attackTimer = m_waveMode ? ENEMY3_WAVE_ATTACK_INTERVAL
-                               : ENEMY3_ATTACK_INTERVAL;
+    m_attackTimer = BomberAttackInterval(m_waveLevel);
+    m_seqLaunched = 0;
+    m_seqTimer = 0.0f;
     m_bombRequested = false;
     m_avoidSmooth = { 0.0f, 0.0f };
     m_heading = { 1.0f, 0.0f };
+}
+
+void EnemyBomber::DelayNextAttack(float seconds)
+{
+    // Phase offset only — the interval itself is untouched, so the
+    // bomber keeps its exact cadence, just shifted on the timeline.
+    if (seconds > 0.0f)
+    {
+        m_attackTimer += seconds;
+    }
 }

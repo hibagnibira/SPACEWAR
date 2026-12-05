@@ -20,10 +20,9 @@ Enemy::Enemy(Vector2 spawnPos, float size, float followLane, int variant)
     , m_facing{ 1.0f, 0.0f }
     , m_followLane(followLane)
     , m_visualVariant(0)
-    , m_orbitDir(1.0f)
-    , m_sweepTimer(ENEMY1_ORBIT_SWEEP_PERIOD)
-    , m_easyMode(false)
+    , m_waveLevel(0)
     , m_hitFlashTimer(0.0f)
+    , m_hitFlashColor(ENEMY_HIT_FLASH_TINT)
 {
     LoadVisuals(variant);
 }
@@ -119,9 +118,9 @@ void Enemy::SetVisualVariant(int variant)
     LoadVisuals(variant);
 }
 
-void Enemy::SetWaveBehavior(bool easy)
+void Enemy::SetWaveBehavior(int waveLevel)
 {
-    m_easyMode = easy;
+    m_waveLevel = waveLevel;
 }
 
 // ----------------------------------------------------------------------------
@@ -202,7 +201,8 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
                 ++m_shotCount;
             }
             m_fireTimer = FormTuning(m_visualVariant).fireInterval *
-                          (m_easyMode ? WAVE_EASY_FIRE_MULT : 1.0f);
+                          (m_waveLevel == 1 ? WAVE_EASY_FIRE_MULT
+                           : m_waveLevel == 2 ? WAVE2_T1_FIRE_MULT : 1.0f);
         }
     }
 
@@ -230,28 +230,21 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
     Vector2 velocity{ 0.0f, 0.0f };
     if (m_isChasing)
     {
-        const EnemyFormTuning& tune = FormTuning(m_visualVariant);
-        if (tune.moveMode == 0)
-        {
-            float maxSpeed = (playerAccelerating && !playerDead)
-                ? ENEMY_SPEED_PLAYER_ACCEL : ENEMY_SPEED_NORMAL;
-            if (m_easyMode) maxSpeed *= WAVE_EASY_SPEED_MULT;
-            // Wave enemies also get a hard ceiling below player pace — the
-            // follow headroom inside Steer would otherwise floor them near
-            // 550+ px/s while the player moves.
-            velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
-                                      playerFacing, m_followLane, maxSpeed,
-                                      worldWidth, worldHeight, radius,
-                                      m_easyMode ? FOLLOW_WAVE_SPEED_CAP
-                                                 : FOLLOW_SPEED_CEILING);
-        }
-        else
-        {
-            // Frigate / Torpedo Ship: ring orbit (mode 2 sweeps direction).
-            velocity = OrbitVelocity(dt, playerPos, tune.orbitRadius,
-                                     tune.orbitSpeedRadS, tune.maxSpeed,
-                                     tune.moveMode == 2);
-        }
+        // All Type 1 forms share ONE movement: FollowSteering pursuit —
+        // a smooth follow-behind trail anchored to the player's motion.
+        // Individual identity lives in each form's projectile, fire
+        // cadence, and visuals — not in a separate movement pattern.
+        float maxSpeed = (playerAccelerating && !playerDead)
+            ? ENEMY_SPEED_PLAYER_ACCEL : ENEMY_SPEED_NORMAL;
+        if (m_waveLevel == 1) maxSpeed *= WAVE_EASY_SPEED_MULT;
+        // Wave enemies also get a hard ceiling below player pace — the
+        // follow headroom inside Steer would otherwise floor them near
+        // 550+ px/s while the player moves.
+        velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
+                                  playerFacing, m_followLane, maxSpeed,
+                                  worldWidth, worldHeight, radius,
+                                  m_waveLevel == 1 ? FOLLOW_WAVE_SPEED_CAP
+                                                   : FOLLOW_SPEED_CEILING);
         const float spd = std::hypot(velocity.x, velocity.y);
         if (spd > 0.5f)
         {
@@ -370,6 +363,19 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
     }
 
     // --- Move (frame-rate independent) ---
+    // Wave-2 pacing: scale the FINAL velocity so every movement mode
+    // (follow, orbit, wander) slows uniformly without altering patterns.
+    if (m_waveLevel == 2)
+    {
+        velocity.x *= WAVE2_T1_SPEED_MULT;
+        velocity.y *= WAVE2_T1_SPEED_MULT;
+    }
+    // Wave-4 pacing: same uniform final-velocity scale, slightly gentler.
+    if (m_waveLevel == 6)
+    {
+        velocity.x *= W4_ROSTER_SPEED_MULT;
+        velocity.y *= W4_ROSTER_SPEED_MULT;
+    }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
 
@@ -402,57 +408,6 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
 }
 
 // ----------------------------------------------------------------------------
-// OrbitVelocity
-// Ring-orbit steering for the orbit forms: the ship holds orbitRadius around
-// the player, advancing tangentially at orbitSpeedRadS * orbitRadius px/s.
-// A proportional radial term pulls the ship onto the ring from any distance,
-// so it settles into a stable circle instead of spiralling. Mode-2 ships
-// (Torpedo) flip m_orbitDir every ENEMY1_ORBIT_SWEEP_PERIOD for sweeping
-// passes; the result is capped at maxSpeed.
-// ----------------------------------------------------------------------------
-Vector2 Enemy::OrbitVelocity(float dt, Vector2 playerPos, float orbitRadius,
-                             float orbitSpeedRadS, float maxSpeed, bool sweepFlip)
-{
-    if (sweepFlip)
-    {
-        m_sweepTimer -= dt;
-        if (m_sweepTimer <= 0.0f)
-        {
-            m_orbitDir = -m_orbitDir;
-            m_sweepTimer = ENEMY1_ORBIT_SWEEP_PERIOD;
-        }
-    }
-
-    const float rx = position.x - playerPos.x;
-    const float ry = position.y - playerPos.y;
-    const float r = std::hypot(rx, ry);
-    const float ux = (r > 1.0f) ? rx / r : 1.0f; // radial unit (fallback +X)
-    const float uy = (r > 1.0f) ? ry / r : 0.0f;
-
-    // Tangent = radial rotated 90°, sign follows the orbit direction.
-    const float tx = -uy * m_orbitDir;
-    const float ty =  ux * m_orbitDir;
-
-    // Radial correction: outward when inside the ring, inward when outside.
-    const float radialErr = orbitRadius - r;
-    const float radialMax = maxSpeed * 0.7f;
-    float radialSpeed = radialErr * 2.5f;
-    radialSpeed = std::max(-radialMax, std::min(radialSpeed, radialMax));
-
-    const float tangentialSpeed = orbitSpeedRadS * orbitRadius;
-    Vector2 v{ ux * radialSpeed + tx * tangentialSpeed,
-               uy * radialSpeed + ty * tangentialSpeed };
-
-    const float spd = std::hypot(v.x, v.y);
-    if (spd > maxSpeed)
-    {
-        v.x *= maxSpeed / spd;
-        v.y *= maxSpeed / spd;
-    }
-    return v;
-}
-
-// ----------------------------------------------------------------------------
 // ComputeShotAimPoint
 // Alternating targeting: most shots aim at the player's CURRENT position;
 // every ENEMY1_PREDICT_IN_CYCLE-th slot of the cycle aims predictively.
@@ -465,7 +420,7 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
 {
     // Wave-1 easy mode: no predictive lead — always aim at the player's
     // current position so the introductory wave stays gentle.
-    if (m_easyMode)
+    if (m_waveLevel == 1)
     {
         return playerPos;
     }
@@ -501,13 +456,13 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
 
 void Enemy::Draw() const
 {
-    // Bright purple sprite flash on a non-lethal hit — fades back to the
+    // White sprite flash on a non-lethal hit — fades back to the
     // normal WHITE tint as the timer decays. Applied to every sprite layer
     // (engine, hull, pods) through EnemyShipVisual's tint parameter.
     const bool flashing = m_hitFlashTimer > 0.0f;
-    const Color tint = flashing
-        ? EnemyHitFlashTint(m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION)
-        : WHITE;
+    const float flashFrac = flashing
+        ? m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION : 0.0f;
+    const Color tint = EnemyHitFlashTint(flashFrac, m_hitFlashColor);
 
     if (m_visual.IsReady())
     {
@@ -516,18 +471,21 @@ void Enemy::Draw() const
         if (flashing)
         {
             // DrawTexturePro tint only multiplies (darkens) — add a second
-            // additive pass so the sprite genuinely brightens purple.
+            // additive pass so the sprite genuinely brightens. Alpha fades
+            // with the flash fraction so the glow decays smoothly.
+            Color addTint = tint;
+            addTint.a = static_cast<unsigned char>(255.0f * flashFrac);
             BeginBlendMode(BLEND_ADDITIVE);
-            m_visual.Draw(position, angle, ENEMY_DRAW_SIZE, tint);
+            m_visual.Draw(position, angle, ENEMY_DRAW_SIZE, addTint);
             EndBlendMode();
         }
         return;
     }
 
     // Fallback: red circle, clearly distinct from the cyan player ship —
-    // flashes purple on hit like the sprite path.
+    // flashes the hit color like the sprite path.
     DrawCircleV(position, radius,
-                flashing ? ENEMY_HIT_FLASH_TINT : Color{ 220, 60, 60, 255 });
+                flashing ? m_hitFlashColor : Color{ 220, 60, 60, 255 });
     DrawCircleLinesV(position, radius, Color{ 120, 20, 20, 255 });
 }
 
@@ -569,6 +527,11 @@ void Enemy::NotifyHit()
     }
 }
 
+void Enemy::UseWhiteHitFlash()
+{
+    m_hitFlashColor = WHITE;
+}
+
 bool Enemy::IsDestroyed() const
 {
     return m_destroyed || m_health <= 0.0f;
@@ -601,7 +564,6 @@ void Enemy::RespawnAt(Vector2 spawnPos)
     m_hitFlashTimer = 0.0f;
     m_follow.Reset();
     m_shotCount = 0;       // restart the targeting-mode cycle cleanly
-    m_sweepTimer = ENEMY1_ORBIT_SWEEP_PERIOD; // fresh sweep phase on respawn
 }
 
 float Enemy::DistanceTo(Vector2 worldPos) const

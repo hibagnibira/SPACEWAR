@@ -18,6 +18,8 @@
 
 #include "raylib.h"
 
+class UnlockProgress; // session unlock registry — Player queries it, never owns it
+
 // ----------------------------------------------------------------------------
 // Default Gameplay & Physics Constants
 // These values provide a responsive, drifting feel in zero gravity.
@@ -243,6 +245,21 @@ private:
     float m_stoneHealRate;           // HP/second regen while the stone shield lasts
     float m_directionalShieldTimer;  // seconds the E-shield stays active
     float m_directionalCooldown;     // seconds until E-shield can fire again
+    bool  m_eShieldUnlocked;         // Wave-1 reward: gates the E-key shield
+
+    // Session unlock registry (non-owning): the single source of truth for
+    // session-scoped rewards. Gates mechanics that must stay unavailable
+    // until their wave reward lands (e.g. the Acceleration Bar). Null in
+    // standalone/test construction -> treated as "nothing unlocked".
+    const UnlockProgress* m_sessionUnlocks;
+
+    // True only when the Acceleration Bar session reward is unlocked.
+    bool AccelerationAllowed() const;
+
+    // True only when the Weapon 5 (Rocket, key 5) session reward is
+    // unlocked — gates weapon selection so key 5 cannot arm the Rocket
+    // before genuine Wave-2 completion.
+    bool Weapon5Allowed() const;
 
     void UpdateShieldAnimations(float dt);
     void AdvanceShieldAnim(ShieldAnim& anim, const Texture2D& texture, float dt);
@@ -338,6 +355,11 @@ public:
     // Called by Game when a healing stone is collected.
     void ActivateStoneShield(float healAmount);
 
+    // Wave-1 completion reward: permanently enables the E-key directional
+    // shield. Idempotent — safe to call again, the flag simply stays set.
+    // Persists across player respawns and the Wave 1 -> Wave 2 transition.
+    void UnlockDirectionalShield();
+
     // Event-driven audio triggered by Game-owned moments (not per-frame).
     void PlayShieldImpactSound();
     void PlayHealingStoneSounds();
@@ -364,7 +386,8 @@ public:
     // ------------------------------------------------------------------------
     Player(Vector2 startPosition = { 400.0f, 300.0f },
         float worldWidth = 800.0f,
-        float worldHeight = 600.0f);
+        float worldHeight = 600.0f,
+        const UnlockProgress* sessionUnlocks = nullptr);
 
     // Releases the hull textures loaded by the constructor.
     ~Player();

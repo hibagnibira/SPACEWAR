@@ -134,7 +134,7 @@ namespace
     }
 }
 
-Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed)
+Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed, float airTime)
     : m_position(spawnPos)
     , m_target(targetPos)
     , m_speed(speed)
@@ -145,6 +145,7 @@ Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed)
     , m_detonated(false)
     , m_finished(false)
     , m_age(0.0f)
+    , m_airTime(airTime)
     , m_launchSoundPlayed(false)
     , m_shimmerPlayed(false)
     , m_warningSoundPlayed(false)
@@ -187,6 +188,22 @@ void Bomb::Update(float dt)
         if (m_lifetimeRemaining <= 0.0f)
         {
             m_finished = true; // safety expiry — never reaches target
+            return;
+        }
+
+        // Fused bomb (Wave 3): air time ran out mid-flight — the
+        // detonation sequence starts right here instead of at the target.
+        if (m_airTime > 0.0f && m_age >= m_airTime)
+        {
+            m_target = m_position;
+            m_phase = Phase::Charge;
+            m_phaseTimer = BOMB_CHARGE_DURATION;
+            if (!m_warningSoundPlayed)
+            {
+                m_warningSoundPlayed = true;
+                PlayBombSound(GetBombAssets().chorusSfx);
+                PlayBombSound(GetBombAssets().fairySfx);
+            }
             return;
         }
 
@@ -361,6 +378,18 @@ bool Bomb::IsInsideBlast(Vector2 worldPos) const
     const float dx = worldPos.x - m_target.x;
     const float dy = worldPos.y - m_target.y;
     return std::hypot(dx, dy) <= BOMB_EXPLOSION_RADIUS;
+}
+
+bool Bomb::WithinRadius(Vector2 worldPos, float radius) const
+{
+    const float dx = worldPos.x - m_position.x;
+    const float dy = worldPos.y - m_position.y;
+    return std::hypot(dx, dy) <= radius;
+}
+
+void Bomb::Destroy()
+{
+    m_finished = true;
 }
 
 void Bomb::ApplyBlastToPlayer(Player& player) const

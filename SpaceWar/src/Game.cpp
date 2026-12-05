@@ -234,6 +234,45 @@ constexpr float ENEMY_ACTIVATION_DELAY = 1.0f;  // seconds enemies wait before p
 // Wave intro + post-respawn preparation
 constexpr float WAVE_INTRO_DURATION   = 3.0f;   // seconds the "WAVE n" text stays up
 constexpr float RESPAWN_PREP_DELAY    = 3.0f;   // seconds enemies hold after player respawn
+constexpr float WAVE2_MINI_DELAY      = 2.0f;   // seconds between Wave-2 mini-waves
+constexpr float SHIELD_UNLOCK_NOTICE  = 3.0f;   // seconds the unlock banner stays up
+constexpr float W2_REWARD_NOTICE      = 4.0f;   // two-line W2 reward banner duration
+
+// Wave 3 spawn director + roster requirements
+constexpr float W3_MEMBER_GAP   = 0.6f;  // s between enemies inside a mini-wave
+constexpr int   W3_MAX_ACTIVE   = 4;     // Type 1/2 enemies alive at once
+constexpr int   W3_T1_REQUIRED  = 5;     // genuine Type-1 kills needed
+constexpr int   W3_T2_REQUIRED  = 5;     // genuine Type-2 kills needed
+constexpr int   W4_T1_REQUIRED  = 6;     // genuine Type-1 kills needed
+constexpr int   W4_T2_REQUIRED  = 6;     // genuine Type-2 kills needed
+
+// Wave 4 tactical bomber: predicted-position targeting leads the player
+// by a FRACTION of the bomb's true flight time — deliberately moderate
+// so the landing point stays near the player's path but inside a
+// dodgeable radius (the bomb never tracks after launch).
+constexpr float W4_PREDICTION_FACTOR = 0.6f; // of true intercept lead
+constexpr float W4_T3_PHASE_OFFSET   = 1.5f; // s — desyncs the two 3s bombers
+
+// Wave-4 special abilities: Damage Booster + Energy Wave stones.
+// Post-swap: the ARENA spawn system belongs to the Energy Stone; the
+// combat death/hit drop system belongs to the Damage Booster.
+constexpr float W4_ARENA_SPAWN_INTERVAL = 10.0f; // s between arena spawns
+constexpr int   W4_MAX_ARENA_STONES     = 2;     // concurrent arena stones
+constexpr float W4_DEATH_DROP_CHANCE    = 0.4f;  // per enemy death
+constexpr float W4_HIT_DROP_CHANCE      = 0.08f; // per damaging player hit
+constexpr float W4_DAMAGE_BOOST_TIME     = 10.0f;  // s per booster stone
+constexpr float W4_DAMAGE_BOOST_MULT     = 2.0f;   // weapon damage multiplier
+constexpr int   W4_ENERGY_MAX_CHARGE     = 10;     // stones for a full bar
+constexpr float W4_ENERGY_WAVE_RADIUS    = 400.0f; // px — medium blast radius
+constexpr float W4_ENERGY_WAVE_BOSS_DMG  = 30.0f;  // per Type 3 hit (non-lethal)
+constexpr float W4_ENERGY_WAVE_FX_TIME   = 0.45f;  // s — ring expansion
+constexpr float W4_UNLOCK_NOTICE         = 3.5f;   // s — stones-unlocked banner
+// Hold-Q charging: the visual ring grows from START to MAX radius at a
+// constant px/s; reaching MAX auto-fires the existing Energy Wave. The
+// charge radius is VISUAL ONLY — it does not alter the damage radius.
+constexpr float W4_CHARGE_START_RADIUS   = 20.0f;  // px
+constexpr float W4_CHARGE_MAX_RADIUS     = 140.0f; // px
+constexpr float W4_CHARGE_GROW_SPEED     = 200.0f; // px/s (~0.6s to full)
 
 // Score rewards per enemy type (awarded once at destruction)
 constexpr int ENEMY1_KILL_SCORE = 100;
@@ -279,7 +318,7 @@ Game::Game(int screenWidth, int screenHeight)
     , m_screenHeight(screenHeight)
     , m_worldWidth(WORLD_WIDTH)
     , m_worldHeight(WORLD_HEIGHT)
-    , m_player({ WORLD_WIDTH * 0.5f, WORLD_HEIGHT * 0.5f }, WORLD_WIDTH, WORLD_HEIGHT) // Spawn at center of arena
+    , m_player({ WORLD_WIDTH * 0.5f, WORLD_HEIGHT * 0.5f }, WORLD_WIDTH, WORLD_HEIGHT, &m_unlocks) // Spawn at center of arena
     , m_camera{ 0 }
     , m_cameraPulseTimer(0.0f)
     , m_accelZoomOut(0.0f)
@@ -312,8 +351,52 @@ Game::Game(int screenWidth, int screenHeight)
     , m_wave1Stage(WaveStage::Announcement)
     , m_waveNumber(1)
     , m_waveAnnouncementTimer(WAVE_INTRO_DURATION)
-    , m_wave1Timer(0.0f)
-    , m_wave1TimerRunning(false)
+    , m_gameTimer(0.0f)
+    , m_gameTimerRunning(false)
+    , m_shieldUnlockNoticeTimer(0.0f)
+    , m_w2RewardNoticeTimer(0.0f)
+    , m_devMenuOpen(false)
+    , m_devMenuSelection(0)
+    , m_wave2Stage(Wave2Stage::Inactive)
+    , m_w2M1T1Defeated(false)
+    , m_w2M1T2Defeated(false)
+    , m_w2M2T1Defeated(false)
+    , m_w2M2T2Defeated(false)
+    , m_w2T3Defeated(false)
+    , m_w2MiniDelayTimer(-1.0f)
+    , m_wave3Stage(Wave3Stage::Inactive)
+    , m_w3MiniWave(-1)
+    , m_w3SpawnClock(0.0f)
+    , m_w3T1Kills(0)
+    , m_w3T2Kills(0)
+    , m_bomber2({ 700.0f, 300.0f })      // Wave-3 targeted bomber (placed at W3 start)
+    , m_w3T3EnvRespawnTimer(-1.0f)
+    , m_w3T3TgtRespawnTimer(-1.0f)
+    , m_w3T3EnvDefeated(false)
+    , m_w3T3TgtDefeated(false)
+    , m_w3T3EnvScored(false)
+    , m_w3T3TgtScored(false)
+    , m_wave4Stage(Wave4Stage::Inactive)
+    , m_w4MiniWave(-1)
+    , m_w4SpawnClock(0.0f)
+    , m_w4T1Kills(0)
+    , m_w4T2Kills(0)
+    , m_w4T3RespawnTimer(-1.0f)
+    , m_w4T3bRespawnTimer(-1.0f)
+    , m_w4T3Defeated(false)
+    , m_w4T3bDefeated(false)
+    , m_w4T3Scored(false)
+    , m_w4T3bScored(false)
+    , m_w4StoneSpawnTimer(W4_ARENA_SPAWN_INTERVAL)
+    , m_damageBoostTimer(0.0f)
+    , m_energyWaveCharge(0)
+    , m_energyWaveFxTimer(0.0f)
+    , m_energyWaveOrigin{ 0.0f, 0.0f }
+    , m_energyWaveCharging(false)
+    , m_energyWaveChargeRadius(0.0f)
+    , m_w4UnlockNoticeTimer(0.0f)
+    , m_w4T3WasAlive(false)
+    , m_w4T3bWasAlive(false)
     , m_respawnPrepTimer(0.0f)
     , m_enemyActivateTimer(0.0f)
     , m_enemy1RespawnTimer(ENEMY_RESPAWN_DELAY)
@@ -348,14 +431,17 @@ Game::Game(int screenWidth, int screenHeight)
 
     // Wave 1: the Fighter gets introductory pacing (slow, no predictive
     // aim). The Torpedo Ship receives the same profile when it spawns.
-    m_testEnemy.SetWaveBehavior(true);
+    m_testEnemy.SetWaveBehavior(1);
 
     // Type 3 identity: the Bomber uses the Nautolan "Dreadnought" hull
     // (variant 3) so its destruction plays the matching Dreadnought strip.
     m_bomber.SetVisualVariant(3);
+    m_bomber2.SetVisualVariant(3); // Wave-3 twin fields the same hull
 
     // Starfield is chunk-generated at draw time (infinite world) — no
     // stored positions, nothing to seed here.
+    // m_unlocks needs no setup: a fresh UnlockProgress starts fully
+    // locked — session-based rewards never persist across sessions.
 }
 
 void Game::Init()
@@ -406,6 +492,31 @@ void Game::Update(float dt)
 {
     if (dt <= 0.0f) return;
 
+    // Developer testing menu (F10): while open it owns ALL input and
+    // every gameplay update below is suspended — a full pause. F10 or
+    // ESC closes; closing without a selection resumes untouched.
+    if (IsKeyPressed(KEY_F10))
+    {
+        m_devMenuOpen = !m_devMenuOpen;
+        m_devMenuSelection = 0;
+    }
+    if (m_devMenuOpen)
+    {
+        UpdateDevMenu();
+        return;
+    }
+
+    // Wave 4 is the final wave: once it has genuinely completed, the game
+    // stops permanently. No enemy spawning/respawning, mini-wave
+    // progression, attack timers, projectiles, player input, or wave
+    // transitions run — the scene simply holds its last state. Only the
+    // dev menu above can still act, and a wave jump resets wave4Stage,
+    // which resumes normal updates.
+    if (m_wave4Stage == Wave4Stage::Complete)
+    {
+        return;
+    }
+
     // Ambient background animation time + shooting stars
     m_background.Update(dt, m_camera);
 
@@ -438,11 +549,16 @@ void Game::Update(float dt)
     }
     m_playerWasDead = m_player.m_isDead;
 
-    // 2. Spawn a bullet if the player requested one this frame
+    // 2. Spawn a bullet if the player requested one this frame — held
+    // during the respawn-preparation window so the player cannot shoot
+    // while enemies are parked (wave transitions reuse the same hold).
     if (m_player.m_shotRequested)
     {
         m_player.m_shotRequested = false;
-        SpawnPlayerBullet();
+        if (m_respawnPrepTimer <= 0.0f)
+        {
+            SpawnPlayerBullet();
+        }
     }
 
     // 3. Update projectiles
@@ -456,6 +572,10 @@ void Game::Update(float dt)
 
     // 3b. Update healing stones (spawn timer, lifetime, collection)
     UpdateHealingStones(dt);
+
+    // 3b1. Wave-4 stones: booster spawns, enemy energy drops, collection,
+    // Q activation — internally gated on Wave4Stage::Active.
+    UpdateWave4Stones(dt);
 
     // 3b2. Collection FX: homing particles, burst rings, player glow
     UpdateCollectEffects(dt);
@@ -676,6 +796,26 @@ void Game::Update(float dt)
             }
         }
 
+        // 3e4. Wave 3: spawn director, roster AI/fire, and both Type 3
+        // bombers — all inside the same suppression/prep gate as the
+        // fixed enemies so safe periods stay safe.
+        if (m_wave3Stage == Wave3Stage::Active)
+        {
+            UpdateW3Spawns(dt);
+            UpdateW3Enemies(dt);
+            UpdateW3Bombers(dt);
+        }
+
+        // 3e5. Wave 4: the SAME spawn director, roster AI/fire, and
+        // tactical-bomber launch handling as Wave 3's roster wave — only
+        // the stage, roster state, and bomber targeting differ.
+        if (m_wave4Stage == Wave4Stage::Active)
+        {
+            UpdateSpawnDirector(dt, m_w4Roster, m_w4MiniWave, m_w4SpawnClock, 6);
+            UpdateRosterEnemies(dt, m_w4Roster);
+            UpdateW4Bombers(dt);
+        }
+
     }
 
     // 3f. Accidental enemy-player contact: damage + instant explosion.
@@ -689,27 +829,59 @@ void Game::Update(float dt)
     // contact path already applies, extended to non-player contacts.
     ResolveBomberMutualDestruction();
 
+    // 3f1b. Wave-3 mutual destruction: roster enemies vs each other,
+    // asteroids, and both Type 3 bombers (both parties explode).
+    if (m_wave3Stage == Wave3Stage::Active)
+    {
+        ResolveW3Collisions();
+    }
+
+    // 3f1c. Wave-4 mutual destruction: the shared roster collision rules
+    // with BOTH tactical bombers in the bomber slots.
+    if (m_wave4Stage == Wave4Stage::Active)
+    {
+        ResolveW4Collisions();
+    }
+
     // 3f2. Wave 1 progression: stage transitions + the sequential spawn.
     // Deferred while enemies are suppressed so no new combatant can enter
     // the camera during the critical-health safe period.
     if (!m_enemiesSuppressed)
     {
         UpdateWave1(dt);
+        UpdateWave2(dt);
+        UpdateWave3(dt);
+        UpdateWave4(dt);
     }
 
-    // Wave-1 playtime: counts from the first wave stage until genuine
-    // completion. The intro countdown never ran the timer, respawn
-    // preparation is excluded, and enemy respawns do not reset it.
-    if (m_wave1TimerRunning)
+    // Continuous game playtime: counts from Wave-1 gameplay start through
+    // every wave and mini-wave — wave transitions never reset it and enemy
+    // respawns don't affect it. Every preparation period is excluded via
+    // the shared m_respawnPrepTimer hold (intro, post-respawn, and the
+    // Wave 1 -> Wave 2 gap all use it). There is no boss/victory state in
+    // the game yet, so the timer keeps running for the whole session; the
+    // final value simply stays visible on the HUD.
+    if (m_gameTimerRunning && m_respawnPrepTimer <= 0.0f)
     {
-        if (m_wave1Stage == WaveStage::Complete)
-        {
-            m_wave1TimerRunning = false; // freeze — final time stays on HUD
-        }
-        else if (m_respawnPrepTimer <= 0.0f)
-        {
-            m_wave1Timer += dt;
-        }
+        m_gameTimer += dt;
+    }
+
+    // Shield-unlock banner decay (visual only).
+    if (m_shieldUnlockNoticeTimer > 0.0f)
+    {
+        m_shieldUnlockNoticeTimer -= dt;
+    }
+
+    // Wave-2 reward banner decay (visual only).
+    if (m_w2RewardNoticeTimer > 0.0f)
+    {
+        m_w2RewardNoticeTimer -= dt;
+    }
+
+    // Wave-4 stones-unlocked banner decay (visual only).
+    if (m_w4UnlockNoticeTimer > 0.0f)
+    {
+        m_w4UnlockNoticeTimer -= dt;
     }
 
     // 3g. Respawn destroyed enemies after ENEMY_RESPAWN_DELAY seconds —
@@ -724,9 +896,26 @@ void Game::Update(float dt)
         // still demand its genuine defeat; post-wave it keeps the classic
         // world-ring spawn. A genuine kill still completes the wave first
         // (UpdateWave1 above), after which the sandbox respawn applies.
-        if (BomberActive())
+        // Wave 3 owns BOTH bombers' respawns while it is active; Wave 4
+        // owns m_bomber's tactical respawn the same way.
+        if (BomberActive() && m_wave3Stage != Wave3Stage::Active &&
+            m_wave4Stage != Wave4Stage::Active)
         {
             UpdateBomberRespawn(dt);
+        }
+
+        // Wave-3 respawns: roster enemies + both Type 3 bombers return
+        // after environmental deaths (and early genuine bomber kills).
+        if (m_wave3Stage == Wave3Stage::Active)
+        {
+            UpdateW3Respawns(dt);
+        }
+
+        // Wave-4 respawns: roster enemies + the tactical bomber return
+        // after environmental deaths (and early genuine bomber kills).
+        if (m_wave4Stage == Wave4Stage::Active)
+        {
+            UpdateW4Respawns(dt);
         }
     }
 
@@ -761,7 +950,8 @@ void Game::Update(float dt)
             {
                 if (!asteroid.IsDestroyed())
                 {
-                    AccumulateBomberAvoidance(bomberAvoid, asteroid.position,
+                    AccumulateBomberAvoidance(bomberAvoid, m_bomber.position,
+                                              m_bomber.radius, asteroid.position,
                                               asteroid.collisionRadius);
                 }
             }
@@ -769,7 +959,8 @@ void Game::Update(float dt)
             {
                 if (enabled && !enemy.IsDestroyed())
                 {
-                    AccumulateBomberAvoidance(bomberAvoid, enemy.position,
+                    AccumulateBomberAvoidance(bomberAvoid, m_bomber.position,
+                                              m_bomber.radius, enemy.position,
                                               enemy.radius);
                 }
             };
@@ -799,7 +990,8 @@ void Game::Update(float dt)
     // The bomb then lives independently in m_bombs — destroying the
     // Bomber never affects an in-flight bomb.
     if (!m_enemiesSuppressed && m_respawnPrepTimer <= 0.0f &&
-        BomberActive() &&
+        BomberActive() && m_wave3Stage != Wave3Stage::Active &&
+        m_wave4Stage != Wave4Stage::Active &&
         !m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
     {
         m_bomber.m_bombRequested = false;
@@ -844,7 +1036,9 @@ void Game::Update(float dt)
     // exactly where it was. Type 3 (Bomber) is intentionally unaffected.
     // Locked while a wave stage is active so the Wave-1 two-enemy sequence
     // (and future waves) cannot be bypassed by a debug toggle.
-    if (m_wave1Stage == WaveStage::Complete)
+    if (m_wave1Stage == WaveStage::Complete &&
+        m_wave3Stage != Wave3Stage::Prep && m_wave3Stage != Wave3Stage::Active &&
+        m_wave4Stage != Wave4Stage::Prep && m_wave4Stage != Wave4Stage::Active)
     {
         if (IsKeyPressed(KEY_ONE))
         {
@@ -1125,7 +1319,11 @@ void Game::SpawnPlayerBullet()
     const int weaponIndex = static_cast<int>(m_player.m_weapon);
     const Texture2D* projSprite = &m_player.m_projectileTextures[weaponIndex];
     const int projFrames = projSprite->width / static_cast<int>(BULLET_CELL);
-    const float bulletDamage = PLAYER_WEAPON_DAMAGE[weaponIndex];
+    // Damage Booster: while active, every weapon's per-projectile damage
+    // is multiplied — covers ALL weapons incl. Rocket (same bulletDamage
+    // feeds every barrel of every volley).
+    const float bulletDamage = PLAYER_WEAPON_DAMAGE[weaponIndex] *
+        (m_damageBoostTimer > 0.0f ? W4_DAMAGE_BOOST_MULT : 1.0f);
 
     Vector2 muzzles[6];
     const int muzzleCount = m_player.MuzzleWorldPositions(muzzles, 6);
@@ -1413,6 +1611,54 @@ void Game::Draw()
         stone.Draw();
     }
 
+    // Wave-4 stones (Damage Booster + Energy pickups)
+    for (const Wave4Stone& stone : m_w4Stones)
+    {
+        stone.Draw();
+    }
+
+    // Damage Booster aura: restrained BLUE ring + soft glow around the
+    // ship while the x2 boost is active. Removed the instant the timer
+    // ends or the player dies (timer is force-cleared on death).
+    if (m_damageBoostTimer > 0.0f && !m_player.m_isDead)
+    {
+        const float pulse = static_cast<float>(
+            4.0 + 2.0 * std::sin(GetTime() * 6.0));
+        DrawCircleV(m_player.m_position,
+                    SHIP_COLLISION_RADIUS + 10.0f + pulse * 0.5f,
+                    Color{ 60, 160, 255, 28 });
+        DrawCircleLinesV(m_player.m_position,
+                         SHIP_COLLISION_RADIUS + 8.0f + pulse * 0.5f,
+                         Color{ 90, 190, 255, 255 });
+    }
+
+    // Energy Wave cast ring: expands from the activation point and fades.
+    if (m_energyWaveFxTimer > 0.0f)
+    {
+        const float progress = 1.0f -
+            (m_energyWaveFxTimer / W4_ENERGY_WAVE_FX_TIME);
+        const float radius = W4_ENERGY_WAVE_RADIUS * progress;
+        const unsigned char alpha = static_cast<unsigned char>(
+            220.0f * (1.0f - progress));
+        DrawRing(m_energyWaveOrigin,
+                 radius - 14.0f, radius + 14.0f, 0.0f, 360.0f, 48,
+                 Color{ 90, 200, 255, alpha });
+        DrawRing(m_energyWaveOrigin,
+                 radius - 4.0f, radius + 4.0f, 0.0f, 360.0f, 64,
+                 Color{ 200, 240, 255, alpha });
+    }
+
+    // Energy Wave hold-Q charging ring: grows smoothly around the ship
+    // (visual only — same blue palette as the cast ring, no damage yet).
+    if (m_energyWaveCharging)
+    {
+        const float r = m_energyWaveChargeRadius;
+        DrawRing(m_player.m_position, r - 3.0f, r + 3.0f,
+                 0.0f, 360.0f, 48, Color{ 90, 200, 255, 220 });
+        DrawRing(m_player.m_position, r - 1.0f, r + 1.0f,
+                 0.0f, 360.0f, 64, Color{ 200, 240, 255, 160 });
+    }
+
     // Collection FX: gold bursts + homing motes (GameFX.cpp)
     DrawCollectEffects();
 
@@ -1458,6 +1704,37 @@ void Game::Draw()
         m_bomber.Draw();
     }
 
+    // Wave 3: roster enemies + targeted bomber.
+    if (m_wave3Stage == Wave3Stage::Active)
+    {
+        for (const W3EnemySlot& s : m_w3Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())      s.t1->Draw();
+            else if (s.t2 && !s.t2->IsDestroyed()) s.t2->Draw();
+        }
+        if (!m_bomber2.IsDestroyed())
+        {
+            m_bomber2.Draw();
+        }
+    }
+
+    // Wave 4: roster enemies + the second tactical bomber (m_bomber
+    // draws via the generic BomberActive block above).
+    if (m_wave4Stage == Wave4Stage::Active)
+    {
+        for (const W3EnemySlot& s : m_w4Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())      s.t1->Draw();
+            else if (s.t2 && !s.t2->IsDestroyed()) s.t2->Draw();
+        }
+        if (!m_bomber2.IsDestroyed())
+        {
+            m_bomber2.Draw();
+        }
+    }
+
     // Enemy projectiles (world space — animated sprites)
     for (const EnemyProjectile& proj : m_enemyProjectiles)
     {
@@ -1497,11 +1774,17 @@ void Game::Draw()
                  titleFontSize, GOLD);
     }
 
-    // Wave announcement: centered "WAVE n" during the intro stage only.
-    // Draws while the timer is positive — the frame it expires the text is
-    // gone for good (the timer is armed once in the ctor and never resets).
-    // m_waveNumber keeps the text data-driven for future waves.
-    if (m_wave1Stage == WaveStage::Announcement && m_waveAnnouncementTimer > 0.0f)
+    // Wave introduction: centered "WAVE n" — Wave 1 shows it during its
+    // announcement stage, Wave 2 during its preparation hold. Each intro
+    // runs exactly once: the W1 timer is armed once in the ctor and never
+    // resets, and Wave2Stage::Prep is entered a single time. m_waveNumber
+    // keeps the text data-driven for future waves.
+    const bool waveIntro =
+        (m_wave1Stage == WaveStage::Announcement && m_waveAnnouncementTimer > 0.0f) ||
+        m_wave2Stage == Wave2Stage::Prep ||
+        m_wave3Stage == Wave3Stage::Prep ||
+        m_wave4Stage == Wave4Stage::Prep;
+    if (waveIntro)
     {
         const char* waveText = TextFormat("WAVE %d", m_waveNumber);
         constexpr int waveFontSize = 52;
@@ -1511,18 +1794,118 @@ void Game::Draw()
                  waveFontSize, RAYWHITE);
     }
 
-    // HUD: score + Wave-1 playtime + per-type kill counters (top-right).
-    // The timer sits directly below the score in MM:SS, shown from the
-    // moment gameplay begins and kept frozen after wave completion.
+    // Wave-1 reward banner: centered "NEW SHIELD UNLOCKED!" for a few
+    // seconds after genuine Wave-1 completion — same centered style as
+    // the wave introductions, in the title's gold.
+    if (m_shieldUnlockNoticeTimer > 0.0f)
+    {
+        constexpr const char* noticeText = "NEW SHIELD UNLOCKED!";
+        constexpr int noticeFontSize = 36;
+        const int noticeWidth = MeasureText(noticeText, noticeFontSize);
+        DrawText(noticeText, (m_screenWidth - noticeWidth) / 2,
+                 m_screenHeight / 2 - noticeFontSize / 2,
+                 noticeFontSize, GOLD);
+    }
+
+    // Wave-2 reward banner: same centered gold style as the shield
+    // notice, two stacked lines for the Weapon 5 + Acceleration unlocks.
+    if (m_w2RewardNoticeTimer > 0.0f)
+    {
+        constexpr const char* rewardLine1 = "W5 UNLOCKED";
+        constexpr const char* rewardLine2 = "ACCELERATION UNLOCKED";
+        constexpr int rewardFontSize = 30;
+        const int w1 = MeasureText(rewardLine1, rewardFontSize);
+        const int w2 = MeasureText(rewardLine2, rewardFontSize);
+        DrawText(rewardLine1, (m_screenWidth - w1) / 2,
+                 m_screenHeight / 2 - rewardFontSize - 6,
+                 rewardFontSize, GOLD);
+        DrawText(rewardLine2, (m_screenWidth - w2) / 2,
+                 m_screenHeight / 2 + 6,
+                 rewardFontSize, GOLD);
+    }
+
+    // Wave-4 unlock banner: same centered gold style, single line.
+    if (m_w4UnlockNoticeTimer > 0.0f)
+    {
+        constexpr const char* noticeText = "DAMAGE AND ENERGY STONES UNLOCKED";
+        constexpr int noticeFontSize = 26;
+        const int noticeWidth = MeasureText(noticeText, noticeFontSize);
+        DrawText(noticeText, (m_screenWidth - noticeWidth) / 2,
+                 m_screenHeight / 2 - noticeFontSize / 2,
+                 noticeFontSize, GOLD);
+    }
+
+    // HUD: score + continuous game playtime + per-type kill counters
+    // (top-right). The timer sits directly below the score in MM:SS —
+    // hidden during the intro, then visible for the rest of the run.
     DrawText(TextFormat("SCORE: %06d", m_score), m_screenWidth - 170, 116, 18, YELLOW);
     if (m_wave1Stage != WaveStage::Announcement)
     {
-        const int totalSec = static_cast<int>(m_wave1Timer);
+        const int totalSec = static_cast<int>(m_gameTimer);
         DrawText(TextFormat("%02d:%02d", totalSec / 60, totalSec % 60),
                  m_screenWidth - 170, 140, 14, LIGHTGRAY);
     }
     DrawText(TextFormat("T1: %d", m_t1Kills), m_screenWidth - 170, 164, 14, LIGHTGRAY);
     DrawText(TextFormat("T2: %d", m_t2Kills), m_screenWidth - 170, 184, 14, LIGHTGRAY);
+
+    // Wave-3 testing HUD: genuine-kill counters + mini-wave progress.
+    // Every number reads the same flags/counters the wave-completion
+    // logic uses — genuine player-projectile kills only (collision
+    // deaths never reach these), T3 counts only post-ten final kills,
+    // and the mini-wave index advances solely through the 2-2-3-3
+    // controller. Discreet single-line entries under the wave counters.
+    if (m_wave3Stage == Wave3Stage::Active)
+    {
+        const int t3Done = (m_w3T3EnvDefeated ? 1 : 0) +
+                           (m_w3T3TgtDefeated ? 1 : 0);
+        const int miniWaveShown = m_w3MiniWave < 4 ? m_w3MiniWave + 1 : 4;
+        DrawText(TextFormat("W3 T1: %d / 5",  m_w3T1Kills), m_screenWidth - 170, 204, 14, LIGHTGRAY);
+        DrawText(TextFormat("W3 T2: %d / 5",  m_w3T2Kills), m_screenWidth - 170, 222, 14, LIGHTGRAY);
+        DrawText(TextFormat("W3 T3: %d / 2",  t3Done),       m_screenWidth - 170, 240, 14, LIGHTGRAY);
+        DrawText(TextFormat("W3 MW: %d / 4",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
+        DrawText(TextFormat("W3 TOT: %d / 10", m_w3T1Kills + m_w3T2Kills),
+                 m_screenWidth - 170, 276, 14, LIGHTGRAY);
+    }
+
+    // Wave-4 testing HUD: same genuine-kill counters under the wave's own
+    // label (two Type 3 bombers — counts 0/2).
+    if (m_wave4Stage == Wave4Stage::Active)
+    {
+        const int miniWaveShown = m_w4MiniWave < 4 ? m_w4MiniWave + 1 : 4;
+        DrawText(TextFormat("W4 T1: %d / 6",  m_w4T1Kills), m_screenWidth - 170, 204, 14, LIGHTGRAY);
+        DrawText(TextFormat("W4 T2: %d / 6",  m_w4T2Kills), m_screenWidth - 170, 222, 14, LIGHTGRAY);
+        const int t3Done = (m_w4T3Defeated ? 1 : 0) + (m_w4T3bDefeated ? 1 : 0);
+        DrawText(TextFormat("W4 T3: %d / 2",  t3Done),
+                 m_screenWidth - 170, 240, 14, LIGHTGRAY);
+        DrawText(TextFormat("W4 MW: %d / 4",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
+        DrawText(TextFormat("W4 TOT: %d / 12", m_w4T1Kills + m_w4T2Kills),
+                 m_screenWidth - 170, 276, 14, LIGHTGRAY);
+
+        // Energy Wave charge bar: fills one segment per collected stone,
+        // glows gold and announces READY at 10/10. The bar never
+        // auto-fires — Q is the only activation.
+        const int barX = m_screenWidth - 170;
+        DrawText(TextFormat("ENERGY WAVE: %d/%d", m_energyWaveCharge,
+                            W4_ENERGY_MAX_CHARGE),
+                 barX, 294, 14,
+                 m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE ? GOLD : LIGHTGRAY);
+        DrawRectangle(barX, 312, 120, 8, Color{ 30, 30, 40, 255 });
+        const int fillW = static_cast<int>(120.0f *
+            (static_cast<float>(m_energyWaveCharge) /
+             static_cast<float>(W4_ENERGY_MAX_CHARGE)));
+        DrawRectangle(barX, 312, fillW, 8,
+                      m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE
+                          ? GOLD : Color{ 90, 170, 255, 255 });
+        if (m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE)
+        {
+            DrawText("ENERGY WAVE READY", barX, 326, 14, GOLD);
+        }
+        if (m_damageBoostTimer > 0.0f)
+        {
+            DrawText(TextFormat("DMG x2  %.0fs", m_damageBoostTimer),
+                     barX, 344, 14, ORANGE);
+        }
+    }
 
     // HUD: player health bar (fixed screen position, drawn by Player)
     m_player.DrawHealthBar();
@@ -1564,6 +1947,7 @@ void Game::Draw()
     DrawText("4                 - BigSpaceGun",             20, 634, 14, GRAY);
     DrawText("5                 - Rocket",                  20, 652, 14, GRAY);
     DrawText("6                 - Zapper",                  20, 670, 14, GRAY);
+    DrawText("F10               - Developer Menu",         20, 688, 14, GRAY);
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
@@ -1591,6 +1975,12 @@ void Game::Draw()
     // Black-hole contact flash: full-screen, drawn last so it covers
     // world + HUD for exactly its 1s lifetime.
     DrawBlackHoleFlash();
+
+    // Developer testing menu panel (F10) — drawn over the frozen scene.
+    if (m_devMenuOpen)
+    {
+        DrawDevMenu();
+    }
 
     EndDrawing();
 }
@@ -1882,6 +2272,103 @@ void Game::CheckEnemyPlayerContacts()
         TriggerAsteroidExplosionSound();
         m_bomber.Destroy();
     }
+
+    // Wave 3: roster enemies and the targeted bomber follow the same
+    // ram rule — shielded contact prevents damage but still detonates
+    // the hull; unshielded contact damages the player once per enemy.
+    if (m_wave3Stage == Wave3Stage::Active)
+    {
+        for (W3EnemySlot& s : m_w3Roster)
+        {
+            if (s.state != 1) continue;
+            bool touch = false;
+            Vector2 pos{ 0.0f, 0.0f };
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                touch = s.t1->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t1->position;
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                touch = s.t2->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t2->position;
+            }
+            if (!touch) continue;
+            const Vector2 ramDir = { m_player.m_position.x - pos.x,
+                                     m_player.m_position.y - pos.y };
+            if (!m_player.ShieldBlocksThreat(ramDir))
+            {
+                m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+            }
+            SpawnEnemyExplosion(pos, s.type, s.form,
+                                s.type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            if (s.t1) s.t1->Destroy(); else s.t2->Destroy();
+        }
+        if (!m_bomber2.IsDestroyed() &&
+            m_bomber2.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+        {
+            const Vector2 ramDir = { m_player.m_position.x - m_bomber2.position.x,
+                                     m_player.m_position.y - m_bomber2.position.y };
+            if (!m_player.ShieldBlocksThreat(ramDir))
+            {
+                m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+            }
+            SpawnEnemyExplosion(m_bomber2.position, 3,
+                                m_bomber2.m_visualVariant, ENEMY3_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            m_bomber2.Destroy();
+        }
+    }
+
+    // Wave 4: roster enemies follow the same ram rule (m_bomber's own ram
+    // is already covered by the generic BomberActive block above).
+    if (m_wave4Stage == Wave4Stage::Active)
+    {
+        for (W3EnemySlot& s : m_w4Roster)
+        {
+            if (s.state != 1) continue;
+            bool touch = false;
+            Vector2 pos{ 0.0f, 0.0f };
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                touch = s.t1->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t1->position;
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                touch = s.t2->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t2->position;
+            }
+            if (!touch) continue;
+            const Vector2 ramDir = { m_player.m_position.x - pos.x,
+                                     m_player.m_position.y - pos.y };
+            if (!m_player.ShieldBlocksThreat(ramDir))
+            {
+                m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+            }
+            SpawnEnemyExplosion(pos, s.type, s.form,
+                                s.type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            if (s.t1) s.t1->Destroy(); else s.t2->Destroy();
+        }
+        // Second tactical bomber: same ram rule as Wave 3's (m_bomber's
+        // own ram is covered by the generic BomberActive block above).
+        if (!m_bomber2.IsDestroyed() &&
+            m_bomber2.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+        {
+            const Vector2 ramDir = { m_player.m_position.x - m_bomber2.position.x,
+                                     m_player.m_position.y - m_bomber2.position.y };
+            if (!m_player.ShieldBlocksThreat(ramDir))
+            {
+                m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+            }
+            SpawnEnemyExplosion(m_bomber2.position, 3,
+                                m_bomber2.m_visualVariant, ENEMY3_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            m_bomber2.Destroy();
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -2088,6 +2575,76 @@ void Game::CheckBulletEnemyHits()
                 bestDist = d;
             }
         }
+        // Wave-3 targets: the targeted bomber (hitKind 9) and each live
+        // roster enemy (hitKind 100 + roster index). Same closest-target
+        // rule; all are genuine-kill capable like every other enemy.
+        int hitW3Slot = -1;
+        if (m_wave3Stage == Wave3Stage::Active)
+        {
+            if (!m_bomber2.IsDestroyed() &&
+                m_bomber2.Touches(bulletCenter, BULLET_RADIUS))
+            {
+                const float d = m_bomber2.DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 9;
+                    bestDist = d;
+                }
+            }
+            for (int i = 0; i < static_cast<int>(m_w3Roster.size()); ++i)
+            {
+                const W3EnemySlot& s = m_w3Roster[i];
+                if (s.state != 1) continue;
+                const bool touch = s.t1 ? (!s.t1->IsDestroyed() &&
+                            s.t1->Touches(bulletCenter, BULLET_RADIUS))
+                          : (!s.t2->IsDestroyed() &&
+                             s.t2->Touches(bulletCenter, BULLET_RADIUS));
+                if (!touch) continue;
+                const float d = s.t1 ? s.t1->DistanceTo(bulletCenter)
+                                     : s.t2->DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 100 + i;
+                    hitW3Slot = i;
+                    bestDist = d;
+                }
+            }
+        }
+        (void)hitW3Slot;
+
+        // Wave-4 targets: the second tactical bomber (hitKind 10) and
+        // each live roster enemy (hitKind 200 + roster index). m_bomber
+        // is already covered by hitKind 3 — the shared Type 3 scan.
+        if (m_wave4Stage == Wave4Stage::Active)
+        {
+            if (!m_bomber2.IsDestroyed() &&
+                m_bomber2.Touches(bulletCenter, BULLET_RADIUS))
+            {
+                const float d = m_bomber2.DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 10;
+                    bestDist = d;
+                }
+            }
+            for (int i = 0; i < static_cast<int>(m_w4Roster.size()); ++i)
+            {
+                const W3EnemySlot& s = m_w4Roster[i];
+                if (s.state != 1) continue;
+                const bool touch = s.t1 ? (!s.t1->IsDestroyed() &&
+                            s.t1->Touches(bulletCenter, BULLET_RADIUS))
+                          : (!s.t2->IsDestroyed() &&
+                             s.t2->Touches(bulletCenter, BULLET_RADIUS));
+                if (!touch) continue;
+                const float d = s.t1 ? s.t1->DistanceTo(bulletCenter)
+                                     : s.t2->DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 200 + i;
+                    bestDist = d;
+                }
+            }
+        }
 
         // Asteroids are valid bullet targets too (hitKind 4). The closest
         // asteroid wins the hit, same closest-target rule as the enemies.
@@ -2120,12 +2677,16 @@ void Game::CheckBulletEnemyHits()
                 m_score += ENEMY1_KILL_SCORE;
                 ++m_t1Kills;
                 m_t1Defeated = true; // genuine player kill — wave may advance
+                if (m_wave2Stage == Wave2Stage::MiniWave1)
+                {
+                    m_w2M1T1Defeated = true; // Wave-2 Mini-Wave-1 Fighter down
+                }
                 SpawnEnemyExplosion(m_testEnemy.position, 1, m_testEnemy.m_visualVariant,
                                     ENEMY_DRAW_SIZE);
             }
             else
             {
-                // Non-lethal hit: brief purple sprite flash only — the
+                // Non-lethal hit: brief white sprite flash only — the
                 // destruction strip stays exclusive to killing blows.
                 m_testEnemy.NotifyHit();
             }
@@ -2139,6 +2700,10 @@ void Game::CheckBulletEnemyHits()
                 m_score += ENEMY2_KILL_SCORE;
                 ++m_t2Kills;
                 m_t2Defeated = true; // genuine player kill — wave may advance
+                if (m_wave2Stage == Wave2Stage::MiniWave1)
+                {
+                    m_w2M1T2Defeated = true; // Wave-2 Mini-Wave-1 Torpedo down
+                }
                 SpawnEnemyExplosion(m_testEnemy2.position, 2, m_testEnemy2.m_visualVariant,
                                     ENEMY2_DRAW_SIZE);
             }
@@ -2171,6 +2736,10 @@ void Game::CheckBulletEnemyHits()
             {
                 m_score += ENEMY2_KILL_SCORE;
                 ++m_t2Kills;
+                if (m_wave2Stage == Wave2Stage::MiniWave2)
+                {
+                    m_w2M2T2Defeated = true; // Wave-2 Mini-Wave-2 Fighter down
+                }
                 SpawnEnemyExplosion(m_enemy2Fighter.position, 2, m_enemy2Fighter.m_visualVariant,
                                     ENEMY2_DRAW_SIZE);
             }
@@ -2187,6 +2756,10 @@ void Game::CheckBulletEnemyHits()
             {
                 m_score += ENEMY1_KILL_SCORE;
                 ++m_t1Kills;
+                if (m_wave2Stage == Wave2Stage::MiniWave2)
+                {
+                    m_w2M2T1Defeated = true; // Wave-2 Mini-Wave-2 Frigate down
+                }
                 SpawnEnemyExplosion(m_frigate.position, 1, m_frigate.m_visualVariant,
                                     ENEMY_DRAW_SIZE);
             }
@@ -2213,6 +2786,14 @@ void Game::CheckBulletEnemyHits()
         }
         else if (hitKind == 3)
         {
+            // Wave-4 Damage Booster: a damaging hit is its own drop roll —
+            // independent of the death-edge drop, once per bullet impact.
+            if (m_wave4Stage == Wave4Stage::Active)
+            {
+                MaybeDropStone(m_bomber.position,
+                               Wave4StoneKind::DamageBooster,
+                               W4_HIT_DROP_CHANCE);
+            }
             m_bomber.TakeDamage(bullet.damage);
             bullet.Destroy();
             // Killing blow: award the Bomber bonus exactly once
@@ -2220,14 +2801,150 @@ void Game::CheckBulletEnemyHits()
             // play the hull-matched destruction strip where it died.
             if (m_bomber.IsDestroyed())
             {
-                m_score += ENEMY3_KILL_SCORE;
-                m_t3Defeated = true; // genuine player kill — wave may complete
-                SpawnEnemyExplosion(m_bomber.position, 3, m_bomber.m_visualVariant,
-                                    ENEMY3_DRAW_SIZE);
+                if (m_wave3Stage == Wave3Stage::Active)
+                {
+                    // Wave 3 environmental bomber: score once; the kill is
+                    // FINAL only once all ten Type 1/2 are genuinely down —
+                    // otherwise UpdateW3Respawns brings it back.
+                    if (!m_w3T3EnvScored)
+                    {
+                        m_score += ENEMY3_KILL_SCORE;
+                        m_w3T3EnvScored = true;
+                    }
+                    if (m_w3T1Kills >= W3_T1_REQUIRED &&
+                        m_w3T2Kills >= W3_T2_REQUIRED)
+                    {
+                        m_w3T3EnvDefeated = true;
+                    }
+                    SpawnEnemyExplosion(m_bomber.position, 3,
+                                        m_bomber.m_visualVariant, ENEMY3_DRAW_SIZE);
+                }
+                else if (m_wave4Stage == Wave4Stage::Active)
+                {
+                    // Wave 4 tactical bomber: score once; the kill is
+                    // FINAL only once all twelve Type 1/2 are genuinely
+                    // down — otherwise UpdateW4Respawns brings it back.
+                    if (!m_w4T3Scored)
+                    {
+                        m_score += ENEMY3_KILL_SCORE;
+                        m_w4T3Scored = true;
+                    }
+                    if (m_w4T1Kills >= W4_T1_REQUIRED &&
+                        m_w4T2Kills >= W4_T2_REQUIRED)
+                    {
+                        m_w4T3Defeated = true;
+                    }
+                    SpawnEnemyExplosion(m_bomber.position, 3,
+                                        m_bomber.m_visualVariant, ENEMY3_DRAW_SIZE);
+                }
+                else
+                {
+                    m_score += ENEMY3_KILL_SCORE;
+                    m_t3Defeated = true; // genuine player kill — wave may complete
+                    if (m_wave2Stage == Wave2Stage::MiniWave1 ||
+                        m_wave2Stage == Wave2Stage::MiniWave2)
+                    {
+                        m_w2T3Defeated = true; // Wave-2 Bomber genuinely down
+                    }
+                    SpawnEnemyExplosion(m_bomber.position, 3, m_bomber.m_visualVariant,
+                                        ENEMY3_DRAW_SIZE);
+                }
             }
             else
             {
                 m_bomber.NotifyHit();
+            }
+        }
+        else if (hitKind == 9)
+        {
+            // Wave-3 targeted bomber — same genuine-kill rules as #1.
+            m_bomber2.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_bomber2.IsDestroyed())
+            {
+                if (!m_w3T3TgtScored)
+                {
+                    m_score += ENEMY3_KILL_SCORE;
+                    m_w3T3TgtScored = true;
+                }
+                if (m_w3T1Kills >= W3_T1_REQUIRED &&
+                    m_w3T2Kills >= W3_T2_REQUIRED)
+                {
+                    m_w3T3TgtDefeated = true;
+                }
+                SpawnEnemyExplosion(m_bomber2.position, 3,
+                                    m_bomber2.m_visualVariant, ENEMY3_DRAW_SIZE);
+            }
+            else
+            {
+                m_bomber2.NotifyHit();
+            }
+        }
+        else if (hitKind >= 100 && hitKind - 100 < static_cast<int>(m_w3Roster.size()))
+        {
+            // Wave-3 roster enemy — same genuine-kill bookkeeping as the
+            // fixed Type 1/2 enemies, tracked per-slot instead of flags.
+            W3EnemySlot& s = m_w3Roster[hitKind - 100];
+            if (s.t1) s.t1->TakeDamage(bullet.damage);
+            else     s.t2->TakeDamage(bullet.damage);
+            bullet.Destroy();
+            const bool dead = s.t1 ? s.t1->IsDestroyed() : s.t2->IsDestroyed();
+            if (dead)
+            {
+                W3KillCredit(s);
+            }
+            else if (s.t1) s.t1->NotifyHit();
+            else           s.t2->NotifyHit();
+        }
+        else if (hitKind >= 200 && hitKind - 200 < static_cast<int>(m_w4Roster.size()))
+        {
+            // Wave-4 roster enemy — same genuine-kill bookkeeping as the
+            // fixed Type 1/2 enemies, tracked per-slot instead of flags.
+            W3EnemySlot& s = m_w4Roster[hitKind - 200];
+            // Wave-4 Damage Booster: damaging hits roll their own drop even
+            // when the enemy survives — once per bullet impact.
+            MaybeDropStone(s.t1 ? s.t1->position : s.t2->position,
+                           Wave4StoneKind::DamageBooster,
+                           W4_HIT_DROP_CHANCE);
+            if (s.t1) s.t1->TakeDamage(bullet.damage);
+            else     s.t2->TakeDamage(bullet.damage);
+            bullet.Destroy();
+            const bool dead = s.t1 ? s.t1->IsDestroyed() : s.t2->IsDestroyed();
+            if (dead)
+            {
+                RosterKillCredit(s, m_w4T1Kills, m_w4T2Kills);
+            }
+            else if (s.t1) s.t1->NotifyHit();
+            else           s.t2->NotifyHit();
+        }
+        else if (hitKind == 10)
+        {
+            // Wave-4 second tactical bomber — tracked separately from
+            // m_bomber (hitKind 3): own score-once flag, own final-kill
+            // flag that only sets after all twelve Type 1/2 are down.
+            MaybeDropStone(m_bomber2.position,
+                           Wave4StoneKind::DamageBooster,
+                           W4_HIT_DROP_CHANCE);
+            m_bomber2.TakeDamage(bullet.damage);
+            bullet.Destroy();
+            if (m_bomber2.IsDestroyed())
+            {
+                if (!m_w4T3bScored)
+                {
+                    m_score += ENEMY3_KILL_SCORE;
+                    m_w4T3bScored = true;
+                }
+                if (m_w4T1Kills >= W4_T1_REQUIRED &&
+                    m_w4T2Kills >= W4_T2_REQUIRED)
+                {
+                    m_w4T3bDefeated = true;
+                }
+                SpawnEnemyExplosion(m_bomber2.position, 3,
+                                    m_bomber2.m_visualVariant, ENEMY3_DRAW_SIZE);
+            }
+            else
+            {
+                m_bomber2.NotifyHit();
             }
         }
         else if (hitKind == 4 && hitAsteroid >= 0)
@@ -2246,6 +2963,17 @@ void Game::CheckBulletEnemyHits()
                 SpawnAsteroidBlast(debrisPos, debrisRadius);
                 SpawnAsteroidDebris(debrisPos, debrisRadius);
             }
+        }
+
+        // Enemy hit feedback: every successful player-projectile hit on an
+        // enemy plays the shield-impact sound — the exact same asset and
+        // playback path used when an enemy shot strikes the player's
+        // shield. Fires once per bullet (the bullet is destroyed on
+        // contact); asteroids (hitKind 4) and misses are excluded, and
+        // destroyed enemies are never hit targets.
+        if (hitKind != 0 && hitKind != 4)
+        {
+            m_player.PlayShieldImpactSound();
         }
     }
 }
@@ -2371,6 +3099,53 @@ void Game::UpdateEnemyRetreat(float dt)
     {
         PushEnemyOutOfView(m_bomber.position, m_bomber.radius,
                            m_bomber.m_facing, m_camera, WORLD_EXTENT, dt);
+    }
+    // Wave 3 roster + targeted bomber get the same out-of-view hold.
+    if (m_wave3Stage == Wave3Stage::Active)
+    {
+        for (W3EnemySlot& s : m_w3Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t1->position, s.t1->radius,
+                                   s.t1->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t2->position, s.t2->radius,
+                                   s.t2->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+        }
+        if (!m_bomber2.IsDestroyed())
+        {
+            PushEnemyOutOfView(m_bomber2.position, m_bomber2.radius,
+                               m_bomber2.m_facing, m_camera, WORLD_EXTENT, dt);
+        }
+    }
+    // Wave 4 roster + second tactical bomber get the same out-of-view
+    // hold (m_bomber is covered by the generic BomberActive block above).
+    if (m_wave4Stage == Wave4Stage::Active)
+    {
+        for (W3EnemySlot& s : m_w4Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t1->position, s.t1->radius,
+                                   s.t1->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t2->position, s.t2->radius,
+                                   s.t2->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+        }
+        if (!m_bomber2.IsDestroyed())
+        {
+            PushEnemyOutOfView(m_bomber2.position, m_bomber2.radius,
+                               m_bomber2.m_facing, m_camera, WORLD_EXTENT, dt);
+        }
     }
 }
 
@@ -2549,7 +3324,9 @@ void Game::UpdateEnemyRespawns(float dt)
     // forms are disabled for Wave 1 and follow the same stage gating when
     // future waves reuse them.
     if (m_enemy1Enabled && m_testEnemy.IsDestroyed() &&
-        m_wave1Stage == WaveStage::Fighter)
+        (m_wave1Stage == WaveStage::Fighter ||
+         ((m_wave2Stage == Wave2Stage::MiniWave1 ||
+           m_wave2Stage == Wave2Stage::MiniWave2) && !m_w2M1T1Defeated)))
     {
         m_enemy1RespawnTimer -= dt;
         if (m_enemy1RespawnTimer <= 0.0f)
@@ -2582,8 +3359,10 @@ void Game::UpdateEnemyRespawns(float dt)
         m_enemy1RespawnTimer = ENEMY_RESPAWN_DELAY; // re-arm for next death
     }
 
-    // Type 1 forms: Frigate + Torpedo Ship follow the same respawn rules.
-    if (m_frigateEnabled && m_frigate.IsDestroyed())
+    // Type 1 Frigate: ungated like the other non-wave forms, EXCEPT a
+    // genuine Wave-2 Mini-Wave-2 kill retires it for good (the flag stays
+    // set through Complete, matching the Wave-1 retirement rule).
+    if (m_frigateEnabled && m_frigate.IsDestroyed() && !m_w2M2T1Defeated)
     {
         m_frigateRespawnTimer -= dt;
         if (m_frigateRespawnTimer <= 0.0f)
@@ -2660,7 +3439,9 @@ void Game::UpdateEnemyRespawns(float dt)
     // up) or Complete the same frame, so this respawn path can never fire
     // for it either.
     if (m_enemy2Enabled && m_testEnemy2.IsDestroyed() &&
-        m_wave1Stage == WaveStage::TorpedoShip)
+        (m_wave1Stage == WaveStage::TorpedoShip ||
+         ((m_wave2Stage == Wave2Stage::MiniWave1 ||
+           m_wave2Stage == Wave2Stage::MiniWave2) && !m_w2M1T2Defeated)))
     {
         m_enemy2RespawnTimer -= dt;
         if (m_enemy2RespawnTimer <= 0.0f)
@@ -2725,7 +3506,9 @@ void Game::UpdateEnemyRespawns(float dt)
         m_enemy2FrigateRespawnTimer = ENEMY_RESPAWN_DELAY;
     }
 
-    if (m_enemy2FighterEnabled && m_enemy2Fighter.IsDestroyed())
+    // Type 2 Fighter: same Wave-2 retirement rule as the Frigate — a
+    // genuine Mini-Wave-2 kill sets the flag and it never respawns again.
+    if (m_enemy2FighterEnabled && m_enemy2Fighter.IsDestroyed() && !m_w2M2T2Defeated)
     {
         m_enemy2FighterRespawnTimer -= dt;
         if (m_enemy2FighterRespawnTimer <= 0.0f)
@@ -2801,11 +3584,11 @@ void Game::UpdateWave1(float dt)
                                      BOMBER_SPAWN_ASTEROID_CLEARANCE))
             {
                 m_wave1Stage = WaveStage::Fighter;
-                m_wave1TimerRunning = true; // playtime starts with gameplay
-                m_wave1Timer = 0.0f;
+                m_gameTimerRunning = true; // continuous playtime starts with gameplay
+                m_gameTimer = 0.0f;
                 m_enemy1Enabled = true;
                 m_testEnemy.RespawnAt(pos);   // full health, fresh AI state
-                m_bomber.SetWaveBehavior(true); // camera-bounded + 6s bombs
+                m_bomber.SetWaveBehavior(1); // camera-bounded + 6s bombs
                 m_bomber.RespawnAt(bomberPos);  // full health, fresh timer
             }
         }
@@ -2825,7 +3608,7 @@ void Game::UpdateWave1(float dt)
             {
                 m_wave1Stage = WaveStage::TorpedoShip;
                 m_enemy2Enabled = true;
-                m_testEnemy2.SetWaveBehavior(true); // same easy pacing + sway
+                m_testEnemy2.SetWaveBehavior(1); // same easy pacing + sway
                 m_testEnemy2.RespawnAt(pos);
             }
         }
@@ -2848,8 +3631,12 @@ void Game::UpdateWave1(float dt)
                 // Both down — retire the wave configuration so the Bomber's
                 // normal post-wave respawn returns the classic world-
                 // wanderer (wide roam bounds, 3.5s interval, 900px range).
-                m_bomber.SetWaveBehavior(false);
+                m_bomber.SetWaveBehavior(0);
                 m_wave1Stage = WaveStage::Complete;
+                // Wave-1 reward: genuine completion unlocks Shield E once
+                // and raises the notification banner.
+                m_player.UnlockDirectionalShield();
+                m_shieldUnlockNoticeTimer = SHIELD_UNLOCK_NOTICE;
             }
             else
             {
@@ -2864,8 +3651,12 @@ void Game::UpdateWave1(float dt)
         // returns it to the fight with its bomb behavior intact.
         if (m_t3Defeated)
         {
-            m_bomber.SetWaveBehavior(false);
+            m_bomber.SetWaveBehavior(0);
             m_wave1Stage = WaveStage::Complete;
+            // Wave-1 reward: genuine completion unlocks Shield E once
+            // and raises the notification banner.
+            m_player.UnlockDirectionalShield();
+            m_shieldUnlockNoticeTimer = SHIELD_UNLOCK_NOTICE;
         }
         break;
 
@@ -2874,6 +3665,1766 @@ void Game::UpdateWave1(float dt)
     }
 }
 
+// ----------------------------------------------------------------------------
+// Wave 2 Progression
+// ----------------------------------------------------------------------------
+// Wave 1 Complete arms the shared 3s preparation hold (the same
+// m_respawnPrepTimer used after player respawns — enemies hold position,
+// cannot attack, and deal no contact damage). When it expires, Mini-Wave 1
+// spawns the Type 1 Fighter + Type 2 Torpedo Ship together with the Type 3
+// Bomber re-tasked to Wave-2 pacing (camera bounds, 5s bomb cadence). Only
+// when BOTH Mini-Wave-1 enemies are genuinely defeated does Mini-Wave 2
+// spawn the Type 2 Fighter + Type 1 Frigate. Wave 2 completes only when all
+// four mini-wave kills AND the Bomber's genuine defeat are registered —
+// environmental deaths respawn through UpdateEnemyRespawns/UpdateBomberRespawn
+// and never set the flags, exactly like Wave 1. No Wave 3 is implemented.
+// ----------------------------------------------------------------------------
+void Game::UpdateWave2(float dt)
+{
+    switch (m_wave2Stage)
+    {
+    case Wave2Stage::Inactive:
+        if (m_wave1Stage == WaveStage::Complete)
+        {
+            m_wave2Stage = Wave2Stage::Prep;
+            m_waveNumber = 2;              // intro text reads "WAVE 2"
+            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+        }
+        break;
+
+    case Wave2Stage::Prep:
+        if (m_respawnPrepTimer <= 0.0f)
+        {
+            // Three simultaneous in-view placements must all succeed —
+            // otherwise the whole transition retries next frame so Wave 2
+            // can never start with half its roster.
+            Vector2 pos1, pos2, bomberPos;
+            if (TryFindEnemySpawnPos(m_camera.target, {}, pos1) &&
+                TryFindEnemySpawnPos(m_camera.target, { pos1 }, pos2) &&
+                TryFindEnemySpawnPos(m_camera.target, { pos1, pos2 },
+                                     bomberPos, BOMBER_SPAWN_ASTEROID_CLEARANCE))
+            {
+                m_wave2Stage = Wave2Stage::MiniWave1;
+
+                // Mini-Wave 1: Type 1 Fighter + Type 2 Torpedo Ship.
+                // Wave-2 profile: normal behavior dialed down slightly —
+                // 0.9x movement speed and 1.3x fire interval.
+                m_enemy1Enabled = true;
+                m_testEnemy.SetWaveBehavior(2);
+                m_testEnemy.UseWhiteHitFlash();
+                m_testEnemy.RespawnAt(pos1);
+
+                m_enemy2Enabled = true;
+                m_testEnemy2.SetWaveBehavior(2);
+                m_testEnemy2.UseWhiteHitFlash();
+                m_testEnemy2.RespawnAt(pos2);
+
+                // Type 3: same ship, Wave-2 cadence (5s bombs). It is
+                // repositioned into view once here and then fights
+                // independently through both mini-waves.
+                m_bomber.SetWaveBehavior(2);
+                m_bomber.UseWhiteHitFlash();
+                m_bomber.RespawnAt(bomberPos);
+            }
+        }
+        break;
+
+    case Wave2Stage::MiniWave1:
+        // Both enemies must be GENUINELY defeated — environmental deaths
+        // leave the flags clear and the stage waits while they respawn.
+        // Once both are down a fixed 2s hold runs before Mini-Wave 2
+        // spawns: the player keeps fighting the Bomber, lives/health and
+        // the wave timer are untouched.
+        if (m_w2M1T1Defeated && m_w2M1T2Defeated)
+        {
+            if (m_w2MiniDelayTimer < 0.0f)
+            {
+                m_w2MiniDelayTimer = WAVE2_MINI_DELAY; // arm the hold
+            }
+            else if (m_w2MiniDelayTimer > 0.0f)
+            {
+                m_w2MiniDelayTimer -= dt;
+            }
+            if (m_w2MiniDelayTimer <= 0.0f)
+            {
+                Vector2 pos1, pos2;
+                if (TryFindEnemySpawnPos(m_camera.target, {}, pos1) &&
+                    TryFindEnemySpawnPos(m_camera.target, { pos1 }, pos2))
+                {
+                    m_w2MiniDelayTimer = -1.0f; // disarm — stage moves on
+                    m_wave2Stage = Wave2Stage::MiniWave2;
+
+                    // Mini-Wave 2: Type 2 Fighter + Type 1 Frigate.
+                    m_enemy2FighterEnabled = true;
+                    m_enemy2Fighter.SetWaveBehavior(2);
+                    m_enemy2Fighter.UseWhiteHitFlash();
+                    m_enemy2Fighter.RespawnAt(pos1);
+
+                    m_frigateEnabled = true;
+                    m_frigate.SetWaveBehavior(2);
+                    m_frigate.UseWhiteHitFlash();
+                    m_frigate.RespawnAt(pos2);
+                }
+            }
+        }
+        break;
+
+    case Wave2Stage::MiniWave2:
+        if (m_w2M2T1Defeated && m_w2M2T2Defeated && m_w2T3Defeated)
+        {
+            m_bomber.SetWaveBehavior(0); // back to the sandbox wanderer
+            m_wave2Stage = Wave2Stage::Complete;
+            // Wave-2 rewards: genuine completion unlocks Weapon 5 and
+            // the Acceleration Bar for the rest of THIS session only —
+            // the registry holds no disk state, so a new session starts
+            // locked again. The stage transition runs exactly once per
+            // session, so the banner can never repeat within the same
+            // completion event. Player reads the same registry to gate
+            // the acceleration mechanic.
+            m_unlocks.Unlock(SessionReward::Weapon5);
+            m_unlocks.Unlock(SessionReward::AccelerationBar);
+            m_w2RewardNoticeTimer = W2_REWARD_NOTICE;
+        }
+        break;
+
+    case Wave2Stage::Complete:
+        break;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Wave 3 Progression
+// ----------------------------------------------------------------------------
+// Inactive -> Prep when Wave 2 completes (shared 3s hold + "WAVE 3" intro).
+// Prep -> Active spawns BOTH Type 3 bombers and parks the post-wave sandbox
+// roster so Wave 3 fields exactly its own twelve combatants. Active runs
+// the spawn director (random groups of 2-3, max 4 Type 1/2 alive) until
+// all ten are introduced; completion needs 5 genuine T1 + 5 genuine T2
+// kills plus both bombers' FINAL genuine kills — early bomber kills
+// respawn and never count. No Wave 4 is implemented.
+// ----------------------------------------------------------------------------
+void Game::UpdateWave3(float dt)
+{
+    switch (m_wave3Stage)
+    {
+    case Wave3Stage::Inactive:
+        if (m_wave2Stage == Wave2Stage::Complete)
+        {
+            m_wave3Stage = Wave3Stage::Prep;
+            m_waveNumber = 3;                  // intro text reads "WAVE 3"
+            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            BuildW3Roster();
+        }
+        break;
+
+    case Wave3Stage::Prep:
+        if (m_respawnPrepTimer <= 0.0f)
+        {
+            // Both bombers must find in-view spots in the same frame —
+            // otherwise the transition retries next frame.
+            Vector2 envPos, tgtPos;
+            if (TryFindEnemySpawnPos(m_camera.target, {}, envPos) &&
+                TryFindEnemySpawnPos(m_camera.target, { envPos }, tgtPos))
+            {
+                m_bomber.SetWaveBehavior(3);  // environmental: 4s random bombs
+                m_bomber.UseWhiteHitFlash();
+                m_bomber.RespawnAt(envPos);
+
+                m_bomber2.SetWaveBehavior(4); // targeted: 3-bomb seq / 6s
+                m_bomber2.UseWhiteHitFlash();
+                m_bomber2.RespawnAt(tgtPos);
+
+                // Park the post-wave sandbox roster — Wave 3 fields only
+                // its own ten Type 1/2 + two Type 3. Re-enabled at Complete.
+                m_enemy1Enabled = false;
+                m_frigateEnabled = false;
+                m_torpedoEnabled = false;
+                m_enemy2Enabled = false;
+                m_enemy2FrigateEnabled = false;
+                m_enemy2FighterEnabled = false;
+
+                m_wave3Stage = Wave3Stage::Active;
+                m_w3MiniWave = 0;      // first mini-wave (2 enemies)
+                m_w3SpawnClock = 0.0f;
+            }
+        }
+        break;
+
+    case Wave3Stage::Active:
+        // All twelve required genuine kills — the bomber flags can only
+        // have been set after the ten Type 1/2 kills (see bullet dispatch).
+        if (m_w3T1Kills >= W3_T1_REQUIRED && m_w3T2Kills >= W3_T2_REQUIRED &&
+            m_w3T3EnvDefeated && m_w3T3TgtDefeated)
+        {
+            m_bomber.SetWaveBehavior(0);
+            m_bomber2.SetWaveBehavior(0);
+            m_enemy1Enabled = true;
+            m_frigateEnabled = true;
+            m_torpedoEnabled = true;
+            m_enemy2Enabled = true;
+            m_enemy2FrigateEnabled = true;
+            m_enemy2FighterEnabled = true;
+            m_wave3Stage = Wave3Stage::Complete;
+        }
+        break;
+
+    case Wave3Stage::Complete:
+        break;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// BuildW3Roster — Wave-3 entry point: resets Wave-3 progress, then runs the
+// shared roster construction (identical composition rules for both waves).
+// ----------------------------------------------------------------------------
+void Game::BuildW3Roster()
+{
+    m_w3T1Kills = 0;
+    m_w3T2Kills = 0;
+    m_w3T3EnvDefeated = m_w3T3TgtDefeated = false;
+    m_w3T3EnvScored = m_w3T3TgtScored = false;
+    m_w3T3EnvRespawnTimer = m_w3T3TgtRespawnTimer = -1.0f;
+    static const int kMiniWaveSizes[4] = { 2, 2, 3, 3 };
+    BuildWaveRoster(m_w3Roster, W3_T1_REQUIRED, W3_T2_REQUIRED,
+                    kMiniWaveSizes);
+}
+
+// ----------------------------------------------------------------------------
+// BuildWaveRoster — the shared roster construction used by Waves 3 and 4.
+// t1Count/t2Count give the per-type enemy totals; miniWaveSizes[4] gives
+// the four-phase grouping (must sum to t1Count + t2Count). Every one of
+// the three forms per type appears at least once; remaining slots are
+// random. Forms are shuffled into the roster, then the roster is shuffled
+// again so arrival order is fully random. Members of each mini-wave
+// arrive W3_MEMBER_GAP apart on that mini-wave's own clock.
+// ----------------------------------------------------------------------------
+void Game::BuildWaveRoster(std::vector<W3EnemySlot>& roster,
+                           int t1Count, int t2Count,
+                           const int miniWaveSizes[4])
+{
+    roster.clear();
+
+    // Forms for one type: all three variants once, then random fills.
+    auto pickForms = [](int count)
+    {
+        std::vector<int> forms = { 0, 1, 2 };
+        while (static_cast<int>(forms.size()) < count)
+        {
+            forms.push_back(GetRandomValue(0, 2));
+        }
+        for (int i = count - 1; i > 0; --i)
+        {
+            const int j = GetRandomValue(0, i);
+            std::swap(forms[i], forms[j]);
+        }
+        return forms;
+    };
+    const std::vector<int> t1Forms = pickForms(t1Count);
+    const std::vector<int> t2Forms = pickForms(t2Count);
+
+    for (int i = 0; i < t1Count; ++i)
+    {
+        W3EnemySlot s{};
+        s.type = 1;
+        s.form = t1Forms[i];
+        s.t1 = std::make_unique<Enemy>(Vector2{ 0.0f, 0.0f }, 20.0f, 0.0f, s.form);
+        roster.push_back(std::move(s));
+    }
+    for (int i = 0; i < t2Count; ++i)
+    {
+        W3EnemySlot s{};
+        s.type = 2;
+        s.form = t2Forms[i];
+        s.t2 = std::make_unique<EnemyInterceptor>(Vector2{ 0.0f, 0.0f },
+                                                20.0f, 0.0f, s.form);
+        roster.push_back(std::move(s));
+    }
+    // Shuffle arrival order — types and forms interleave randomly.
+    for (int i = static_cast<int>(roster.size()) - 1; i > 0; --i)
+    {
+        const int j = GetRandomValue(0, i);
+        std::swap(roster[i], roster[j]);
+    }
+
+    // Fixed mini-wave structure: the shuffled roster is dealt into the
+    // four phases given by miniWaveSizes. Within each mini-wave, members
+    // arrive W3_MEMBER_GAP apart on that mini-wave's own clock.
+    int idx = 0;
+    for (int mw = 0; mw < 4; ++mw)
+    {
+        for (int m = 0; m < miniWaveSizes[mw]; ++m, ++idx)
+        {
+            W3EnemySlot& s = roster[idx];
+            s.miniWave = mw;
+            s.spawnDelay = static_cast<float>(m) * W3_MEMBER_GAP;
+            s.state = 0;          // pending
+            s.respawnTimer = -1.0f;
+            s.counted = false;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW3Spawns — the mini-wave spawn controller
+// Wave 3 runs four sequential phases of 2, 2, 3, 3 enemies. The next
+// mini-wave begins ONLY after every member of the current one has been
+// GENUINELY defeated (state 2 — set exclusively by player-projectile
+// kills). Environmental deaths keep state 1 and respawn through
+// UpdateW3Respawns, so they can never advance the wave. Pending members
+// spawn with W3_MEMBER_GAP stagger on the mini-wave's own clock, still
+// capped at W3_MAX_ACTIVE live Type 1/2 enemies — overdue members simply
+// wait for a free slot and are never skipped or duplicated.
+// ----------------------------------------------------------------------------
+void Game::UpdateW3Spawns(float dt)
+{
+    UpdateSpawnDirector(dt, m_w3Roster, m_w3MiniWave, m_w3SpawnClock, 3);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateSpawnDirector — the shared mini-wave spawn controller for Waves 3
+// and 4. Four sequential phases of 2, 2, 3, 3 enemies. The next mini-wave
+// begins ONLY after every member of the current one has been GENUINELY
+// defeated (state 2 — set exclusively by player-projectile kills).
+// Environmental deaths keep state 1 and respawn through the roster
+// respawn pass, so they can never advance the wave. Pending members spawn
+// with W3_MEMBER_GAP stagger on the mini-wave's own clock, still capped at
+// W3_MAX_ACTIVE live Type 1/2 enemies — overdue members simply wait for a
+// free slot and are never skipped or duplicated.
+// ----------------------------------------------------------------------------
+void Game::UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
+                               int& miniWave, float& spawnClock,
+                               int waveLevel)
+{
+    spawnClock += dt;
+
+    // Advance past every cleared mini-wave (normally just one per frame,
+    // but a cleared wave chain collapses correctly if several finished).
+    auto miniWaveCleared = [&](int mw)
+    {
+        for (const W3EnemySlot& s : roster)
+        {
+            if (s.miniWave == mw && s.state != 2) return false;
+        }
+        return true;
+    };
+    while (miniWave < 4 && miniWaveCleared(miniWave))
+    {
+        ++miniWave;
+        spawnClock = 0.0f; // each mini-wave gets its own arrival clock
+    }
+    if (miniWave >= 4)
+    {
+        return; // every roster member introduced and genuinely defeated
+    }
+
+    // Live positions every new arrival must avoid (roster + both bombers;
+    // a destroyed bomber is skipped automatically).
+    std::vector<Vector2> live;
+    auto addLive = [&](const auto& e, bool on)
+    {
+        if (on && !e.IsDestroyed()) live.push_back(e.position);
+    };
+    for (const W3EnemySlot& s : roster)
+    {
+        if (s.state == 1)
+        {
+            if (s.t1) addLive(*s.t1, true);
+            else if (s.t2) addLive(*s.t2, true);
+        }
+    }
+    addLive(m_bomber,  true);
+    addLive(m_bomber2, true);
+
+    int active = 0;
+    for (const W3EnemySlot& s : roster)
+    {
+        if (s.state == 1)
+        {
+            const bool alive = (s.t1 && !s.t1->IsDestroyed()) ||
+                               (s.t2 && !s.t2->IsDestroyed());
+            if (alive) ++active;
+        }
+    }
+
+    for (W3EnemySlot& s : roster)
+    {
+        if (s.state != 0 || s.miniWave != miniWave ||
+            spawnClock < s.spawnDelay || active >= W3_MAX_ACTIVE)
+        {
+            continue;
+        }
+        Vector2 pos;
+        if (!TryFindEnemySpawnPos(m_camera.target, live, pos))
+        {
+            continue; // no valid spot this frame — retry next frame
+        }
+        if (s.t1)
+        {
+            s.t1->SetWaveBehavior(waveLevel); // per-wave pacing profile
+            s.t1->UseWhiteHitFlash();         // (W3: 3, W4: 6)
+            s.t1->RespawnAt(pos);
+        }
+        else
+        {
+            s.t2->SetWaveBehavior(waveLevel);
+            s.t2->UseWhiteHitFlash();
+            s.t2->RespawnAt(pos);
+        }
+        s.state = 1;
+        s.respawnTimer = -1.0f;
+        live.push_back(pos);
+        ++active;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW3Enemies — roster AI updates + projectile fire
+// Same Update signature and fire helpers as the fixed enemies; projectile
+// visuals/speeds/damage are dispatched per form exactly like Waves 1/2.
+// ----------------------------------------------------------------------------
+void Game::UpdateW3Enemies(float dt)
+{
+    UpdateRosterEnemies(dt, m_w3Roster);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateRosterEnemies — shared roster AI updates + projectile fire for
+// Waves 3 and 4. Same Update signature and fire helpers as the fixed
+// enemies; projectile visuals/speeds/damage are dispatched per form
+// exactly like Waves 1/2.
+// ----------------------------------------------------------------------------
+void Game::UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster)
+{
+    const Vector2 playerFacing = { std::cos(m_player.m_rotation),
+                                   std::sin(m_player.m_rotation) };
+
+    // Nearest-live-sibling for separation steering. Same convention as
+    // the fixed enemies: separation only considers members of the SAME
+    // type family — never cross-type enemies and never the bombers.
+    // Considering all twelve combatants let the nearest-candidate flip
+    // between frames (and let the huge bombers drag small ships around),
+    // which read as jitter; same-family-only keeps the steering target
+    // stable exactly like Waves 1/2.
+    auto nearestOther = [&](const W3EnemySlot& self, Vector2 selfPos,
+                            Vector2& outPos) -> bool
+    {
+        float best = 1.0e9f;
+        bool found = false;
+        outPos = { 0.0f, 0.0f };
+        auto consider = [&](Vector2 p)
+        {
+            const float d = std::hypot(p.x - selfPos.x, p.y - selfPos.y);
+            if (d < best) { best = d; outPos = p; found = true; }
+        };
+        for (const W3EnemySlot& o : roster)
+        {
+            if (&o == &self || o.state != 1 || o.type != self.type) continue;
+            if (o.t1 && !o.t1->IsDestroyed())      consider(o.t1->position);
+            else if (o.t2 && !o.t2->IsDestroyed()) consider(o.t2->position);
+        }
+        return found;
+    };
+
+    for (W3EnemySlot& s : roster)
+    {
+        if (s.state != 1) continue;
+
+        Vector2 selfPos, sepTarget{ 0.0f, 0.0f };
+        bool sepActive = false;
+        if (s.t1 && !s.t1->IsDestroyed())
+        {
+            selfPos = s.t1->position;
+            sepActive = nearestOther(s, selfPos, sepTarget);
+            s.t1->Update(dt, m_player.m_position, playerFacing,
+                         m_player.m_velocity, m_camera,
+                         WORLD_EXTENT, WORLD_EXTENT,
+                         m_player.m_isAccelerating, m_player.m_isDead,
+                         sepTarget, sepActive);
+            if (s.t1->m_shotRequested)
+            {
+                s.t1->m_shotRequested = false;
+                if (s.form == 1)
+                {
+                    FireEnemyProjectile(*s.t1, &m_projSkinFrigate,
+                                        &m_impactSkinFrigate, FRIGATE_PROJ_SPEED,
+                                        FRIGATE_PROJ_DAMAGE, FRIGATE_PROJ_COLOR, 0.0f);
+                }
+                else if (s.form == 2)
+                {
+                    FireEnemyProjectile(*s.t1, &m_projSkinTorpedo,
+                                        &m_impactSkinTorpedo, TORPEDO_PROJ_SPEED,
+                                        TORPEDO_PROJ_DAMAGE, TORPEDO_PROJ_COLOR,
+                                        TORPEDO_SECOND_SHOT_DELAY);
+                }
+                else
+                {
+                    FireEnemyProjectile(*s.t1, &m_projSkinType1,
+                                        &m_impactSkinType1, ENEMY_PROJ_SPEED,
+                                        ENEMY1_PROJ_DAMAGE, ENEMY1_PROJ_COLOR, 0.0f);
+                }
+            }
+        }
+        else if (s.t2 && !s.t2->IsDestroyed())
+        {
+            selfPos = s.t2->position;
+            sepActive = nearestOther(s, selfPos, sepTarget);
+            s.t2->Update(dt, m_player.m_position, playerFacing,
+                         m_player.m_velocity, m_camera,
+                         WORLD_EXTENT, WORLD_EXTENT,
+                         m_player.m_isAccelerating, m_player.m_isDead,
+                         sepTarget, sepActive);
+            if (s.t2->m_shotRequested)
+            {
+                s.t2->m_shotRequested = false;
+                if (s.form == 1)
+                {
+                    FireInterceptorProjectile(*s.t2, &m_projSkinT2Frigate,
+                                              &m_impactSkinT2Frigate,
+                                              T2FRIGATE_PROJ_SPEED, T2FRIGATE_PROJ_DAMAGE,
+                                              T2FRIGATE_PROJ_COLOR, T2FRIGATE_BURST_COUNT);
+                }
+                else if (s.form == 2)
+                {
+                    FireInterceptorProjectile(*s.t2, &m_projSkinT2Fighter,
+                                              &m_impactSkinT2Fighter,
+                                              T2FIGHTER_PROJ_SPEED, T2FIGHTER_PROJ_DAMAGE,
+                                              T2FIGHTER_PROJ_COLOR, 1);
+                }
+                else
+                {
+                    FireInterceptorProjectile(*s.t2, &m_projSkinType2,
+                                              &m_impactSkinType2,
+                                              ENEMY2_PROJ_SPEED, ENEMY2_PROJ_DAMAGE,
+                                              ENEMY2_PROJ_COLOR, 1);
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW3Bombers — both Type 3 bombers + their bomb launches
+// m_bomber's Update already runs through the shared BomberActive path;
+// here it gets its Wave-3 environmental launches (random in-view target,
+// 2s fuse). m_bomber2 gets its own Update (same wander rules, asteroid +
+// roster avoidance) and targeted launches (player position at launch,
+// 2s fuse). The two schedules are fully independent.
+// ----------------------------------------------------------------------------
+void Game::UpdateW3Bombers(float dt)
+{
+    // Targeted bomber Update with the same hazard-avoidance hint the
+    // environmental bomber receives (asteroids + roster + m_bomber).
+    Vector2 avoid = { 0.0f, 0.0f };
+    if (!m_bomber2.IsDestroyed())
+    {
+        for (const Asteroid& asteroid : m_asteroids)
+        {
+            if (!asteroid.IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, asteroid.position,
+                                          asteroid.collisionRadius);
+            }
+        }
+        for (const W3EnemySlot& s : m_w3Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, s.t1->position,
+                                          s.t1->radius);
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, s.t2->position,
+                                          s.t2->radius);
+            }
+        }
+        if (!m_bomber.IsDestroyed())
+        {
+            AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                      m_bomber2.radius, m_bomber.position,
+                                      m_bomber.radius);
+        }
+        const float avoidLen = std::hypot(avoid.x, avoid.y);
+        if (avoidLen > BOMBER_AVOID_VECTOR_MAX && avoidLen > 0.0001f)
+        {
+            const float sc = BOMBER_AVOID_VECTOR_MAX / avoidLen;
+            avoid.x *= sc;
+            avoid.y *= sc;
+        }
+        m_bomber2.Update(dt, m_player.m_position, m_camera,
+                         WORLD_EXTENT, WORLD_EXTENT, m_player.m_isDead, avoid);
+    }
+
+    // Environmental Bomber launch: random target anywhere in the visible
+    // area — deliberately NOT the player's position.
+    if (!m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
+    {
+        m_bomber.m_bombRequested = false;
+        const float halfViewW = m_camera.offset.x / m_camera.zoom;
+        const float halfViewH = m_camera.offset.y / m_camera.zoom;
+        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const Vector2 target = {
+            m_camera.target.x - halfViewW + rx * halfViewW * 2.0f,
+            m_camera.target.y - halfViewH + ry * halfViewH * 2.0f };
+        m_bombs.emplace_back(m_bomber.position, target, BOMB_SPEED,
+                             ENEMY3_W3_BOMB_AIRTIME);
+    }
+
+    // Targeted Bomber launch: the player's position at THIS launch moment.
+    // Bomb trajectory locks on construction — no tracking, no homing.
+    if (!m_bomber2.IsDestroyed() && m_bomber2.m_bombRequested)
+    {
+        m_bomber2.m_bombRequested = false;
+        const Vector2 target = {
+            std::max(-WORLD_EXTENT, std::min(m_player.m_position.x, WORLD_EXTENT)),
+            std::max(-WORLD_EXTENT, std::min(m_player.m_position.y, WORLD_EXTENT)) };
+        m_bombs.emplace_back(m_bomber2.position, target, BOMB_SPEED,
+                             ENEMY3_W3_BOMB_AIRTIME);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW3Respawns — environmental-death respawns for the whole roster
+// A destroyed-but-not-defeated enemy returns in-view after
+// ENEMY_RESPAWN_DELAY with its accumulated player damage preserved
+// (RespawnAt keeps m_health unless a genuine kill zeroed it — and genuine
+// kills set state = Defeated, so they can never reach this path).
+// Both bombers follow the same rule: ANY death during Wave 3 respawns —
+// early genuine kills included; only the post-ten kill is final.
+// ----------------------------------------------------------------------------
+void Game::UpdateW3Respawns(float dt)
+{
+    UpdateRosterRespawns(dt, m_w3Roster);
+
+    // Both bombers: same in-view respawn, BOMBER_RESPAWN_DELAY cadence.
+    // ANY death during Wave 3 respawns — early genuine kills included;
+    // only the post-ten kill is final.
+    auto bomberRespawn = [&](EnemyBomber& bomber, float& timer)
+    {
+        if (!bomber.IsDestroyed())
+        {
+            timer = -1.0f;
+            return;
+        }
+        if (timer < 0.0f)
+        {
+            timer = BOMBER_RESPAWN_DELAY;
+            return;
+        }
+        timer -= dt;
+        if (timer <= 0.0f)
+        {
+            std::vector<Vector2> avoid;
+            for (const W3EnemySlot& s : m_w3Roster)
+            {
+                if (s.state != 1) continue;
+                if (s.t1 && !s.t1->IsDestroyed())      avoid.push_back(s.t1->position);
+                else if (s.t2 && !s.t2->IsDestroyed()) avoid.push_back(s.t2->position);
+            }
+            const EnemyBomber& other = (&bomber == &m_bomber) ? m_bomber2 : m_bomber;
+            if (!other.IsDestroyed()) avoid.push_back(other.position);
+            Vector2 pos;
+            if (TryFindEnemySpawnPos(m_camera.target, avoid, pos))
+            {
+                bomber.RespawnAt(pos);
+            }
+            timer = -1.0f;
+        }
+    };
+    bomberRespawn(m_bomber,  m_w3T3EnvRespawnTimer);
+    bomberRespawn(m_bomber2, m_w3T3TgtRespawnTimer);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateRosterRespawns — shared environmental-death respawns for the
+// roster enemies of Waves 3 and 4. A destroyed-but-not-defeated enemy
+// returns in-view after ENEMY_RESPAWN_DELAY with its accumulated player
+// damage preserved (RespawnAt keeps m_health unless a genuine kill
+// zeroed it — and genuine kills set state = Defeated, so they can never
+// reach this path). Bomber respawns are wave-specific and handled by the
+// callers.
+// ----------------------------------------------------------------------------
+void Game::UpdateRosterRespawns(float dt, std::vector<W3EnemySlot>& roster)
+{
+    // Live positions new arrivals must avoid.
+    std::vector<Vector2> live;
+    for (const W3EnemySlot& s : roster)
+    {
+        if (s.state == 1)
+        {
+            if (s.t1 && !s.t1->IsDestroyed())      live.push_back(s.t1->position);
+            else if (s.t2 && !s.t2->IsDestroyed()) live.push_back(s.t2->position);
+        }
+    }
+    if (!m_bomber.IsDestroyed())  live.push_back(m_bomber.position);
+    if (!m_bomber2.IsDestroyed()) live.push_back(m_bomber2.position);
+
+    auto withEnemy = [](W3EnemySlot& s, auto&& fn)
+    {
+        if (s.t1) fn(*s.t1); else fn(*s.t2);
+    };
+
+    for (W3EnemySlot& s : roster)
+    {
+        if (s.state != 1) continue;
+        bool destroyed = false;
+        withEnemy(s, [&](auto& enemy) { destroyed = enemy.IsDestroyed(); });
+        if (!destroyed)
+        {
+            s.respawnTimer = -1.0f;
+            continue;
+        }
+        if (s.respawnTimer < 0.0f)
+        {
+            s.respawnTimer = ENEMY_RESPAWN_DELAY;
+            continue;
+        }
+        s.respawnTimer -= dt;
+        if (s.respawnTimer <= 0.0f)
+        {
+            Vector2 pos;
+            if (TryFindEnemySpawnPos(m_camera.target, live, pos))
+            {
+                withEnemy(s, [&](auto& enemy) { enemy.RespawnAt(pos); });
+                live.push_back(pos);
+            }
+            s.respawnTimer = -1.0f;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Wave-4 special abilities: Damage Booster + Energy Wave stones.
+// Everything here is gated on Wave4Stage::Active — stones cannot spawn,
+// drop, be collected, or trigger Q outside Wave 4, and Waves 1-3 never
+// see this code path. Player death resets the boost timer and the whole
+// Energy charge immediately (charge is never preserved across a death).
+// ----------------------------------------------------------------------------
+void Game::UpdateWave4Stones(float dt)
+{
+    // Death wipes both abilities instantly, whatever the wave stage.
+    if (m_player.m_isDead)
+    {
+        m_damageBoostTimer = 0.0f;
+        m_energyWaveCharge = 0;
+        m_energyWaveCharging = false;
+        m_energyWaveChargeRadius = 0.0f;
+        return;
+    }
+    if (m_wave4Stage != Wave4Stage::Active)
+    {
+        return;
+    }
+
+    // --- Energy Stone: moderate-rate arena spawns, capped concurrency ---
+    m_w4StoneSpawnTimer -= dt;
+    if (m_w4StoneSpawnTimer <= 0.0f)
+    {
+        int arenaStones = 0;
+        for (const Wave4Stone& s : m_w4Stones)
+        {
+            if (s.kind == Wave4StoneKind::Energy) ++arenaStones;
+        }
+        if (arenaStones < W4_MAX_ARENA_STONES &&
+            m_unlocks.IsUnlocked(SessionReward::EnergyWave))
+        {
+            TrySpawnArenaStone();
+        }
+        m_w4StoneSpawnTimer = W4_ARENA_SPAWN_INTERVAL;
+    }
+
+    // --- Age stones, collect on touch, erase expired/collected -----------
+    for (auto it = m_w4Stones.begin(); it != m_w4Stones.end(); )
+    {
+        it->Update(dt);
+
+        if (it->IsExpired())
+        {
+            it = m_w4Stones.erase(it);
+            continue;
+        }
+
+        if (it->Overlaps(m_player.m_position, SHIP_COLLISION_RADIUS))
+        {
+            if (it->kind == Wave4StoneKind::DamageBooster)
+            {
+                // Recollection EXTENDS by another full duration — the
+                // multiplier itself never stacks past x2.
+                m_damageBoostTimer += W4_DAMAGE_BOOST_TIME;
+                m_player.PlayHealingStoneSounds();
+            }
+            else
+            {
+                // +1 charge, hard-capped: a full bar simply stays full.
+                if (m_energyWaveCharge < W4_ENERGY_MAX_CHARGE)
+                {
+                    ++m_energyWaveCharge;
+                }
+                m_player.PlayHealingStoneSounds();
+            }
+            SpawnStoneCollectEffect(it->position);
+            it = m_w4Stones.erase(it);
+            continue;
+        }
+
+        ++it;
+    }
+
+    // --- Damage Booster drops: once per enemy death, rolled per event --
+    if (m_unlocks.IsUnlocked(SessionReward::DamageStones))
+    {
+        for (size_t i = 0; i < m_w4Roster.size() && i < m_w4DropWasAlive.size(); ++i)
+        {
+            W3EnemySlot& s = m_w4Roster[i];
+            bool alive = false;
+            Vector2 pos{ 0.0f, 0.0f };
+            if (s.state == 1)
+            {
+                if (s.t1 && !s.t1->IsDestroyed())      { alive = true; pos = s.t1->position; }
+                else if (s.t2 && !s.t2->IsDestroyed()) { alive = true; pos = s.t2->position; }
+            }
+            if (m_w4DropWasAlive[i] && !alive)
+            {
+                MaybeDropStone(pos, Wave4StoneKind::DamageBooster,
+                               W4_DEATH_DROP_CHANCE);
+            }
+            m_w4DropWasAlive[i] = alive ? 1 : 0;
+        }
+        auto bomberEdge = [&](EnemyBomber& b, bool& wasAlive)
+        {
+            const bool alive = !b.IsDestroyed();
+            if (wasAlive && !alive)
+            {
+                MaybeDropStone(b.position, Wave4StoneKind::DamageBooster,
+                               W4_DEATH_DROP_CHANCE);
+            }
+            wasAlive = alive;
+        };
+        bomberEdge(m_bomber,  m_w4T3WasAlive);
+        bomberEdge(m_bomber2, m_w4T3bWasAlive);
+    }
+
+    // --- Ability timers ---------------------------------------------------
+    if (m_damageBoostTimer > 0.0f)
+    {
+        m_damageBoostTimer -= dt;
+        if (m_damageBoostTimer < 0.0f) m_damageBoostTimer = 0.0f;
+    }
+    if (m_energyWaveFxTimer > 0.0f)
+    {
+        m_energyWaveFxTimer -= dt;
+    }
+
+    // --- Q hold-to-charge: at a full 10/10 bar, holding Q grows a ring
+    // around the ship; reaching MAX radius fires the wave automatically.
+    // Releasing Q early cancels WITHOUT consuming the charge. IsKeyDown
+    // is level-triggered, so holding never re-arms the sequence.
+    const bool canCharge = m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE &&
+                           m_unlocks.IsUnlocked(SessionReward::EnergyWave);
+    if (m_energyWaveCharging)
+    {
+        if (!canCharge || !IsKeyDown(KEY_Q))
+        {
+            m_energyWaveCharging = false;
+            m_energyWaveChargeRadius = 0.0f;
+        }
+        else
+        {
+            m_energyWaveChargeRadius += W4_CHARGE_GROW_SPEED * dt;
+            if (m_energyWaveChargeRadius >= W4_CHARGE_MAX_RADIUS)
+            {
+                m_energyWaveCharging = false;
+                m_energyWaveChargeRadius = 0.0f;
+                ActivateEnergyWave();
+            }
+        }
+    }
+    else if (canCharge && IsKeyDown(KEY_Q))
+    {
+        m_energyWaveCharging = true;
+        m_energyWaveChargeRadius = W4_CHARGE_START_RADIUS;
+    }
+}
+
+void Game::TrySpawnArenaStone()
+{
+    Vector2 spawnPos;
+    if (TryFindStoneSpawnPos(spawnPos))
+    {
+        m_w4Stones.emplace_back(spawnPos, Wave4StoneKind::Energy);
+    }
+    // No valid spot this attempt -> safely skipped, next interval retries
+}
+
+void Game::MaybeDropStone(Vector2 pos, Wave4StoneKind kind, float chance)
+{
+    if (static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f >=
+        chance)
+    {
+        return;
+    }
+    m_w4Stones.emplace_back(pos, kind);
+}
+
+void Game::ActivateEnergyWave()
+{
+    // Consume the whole charge up front — one activation per full bar,
+    // and the charge can never partially refund.
+    m_energyWaveCharge = 0;
+    m_energyWaveOrigin = m_player.m_position;
+    m_energyWaveFxTimer = W4_ENERGY_WAVE_FX_TIME;
+    TriggerAsteroidExplosionSound();
+    m_player.PlayHealingStoneSounds();
+
+    const float r2 = W4_ENERGY_WAVE_RADIUS * W4_ENERGY_WAVE_RADIUS;
+    auto inRadius = [&](Vector2 p)
+    {
+        const float dx = p.x - m_energyWaveOrigin.x;
+        const float dy = p.y - m_energyWaveOrigin.y;
+        return (dx * dx + dy * dy) <= r2;
+    };
+
+    // Roster enemies: genuine player kills — same credit path as a
+    // projectile kill (score, counters, mini-wave progression).
+    for (W3EnemySlot& s : m_w4Roster)
+    {
+        if (s.state != 1) continue;
+        if (s.t1 && !s.t1->IsDestroyed() && inRadius(s.t1->position))
+        {
+            s.t1->Destroy();
+            RosterKillCredit(s, m_w4T1Kills, m_w4T2Kills);
+        }
+        else if (s.t2 && !s.t2->IsDestroyed() && inRadius(s.t2->position))
+        {
+            s.t2->Destroy();
+            RosterKillCredit(s, m_w4T1Kills, m_w4T2Kills);
+        }
+    }
+
+    // Type 3 bombers take BOSS-style damage: massive but capped to leave
+    // at least 1 HP — the wave can never destroy them, so the genuine-
+    // kill flags and post-12-kills final-death rules stay untouched.
+    auto bossHit = [&](EnemyBomber& b)
+    {
+        if (b.IsDestroyed() || !inRadius(b.position)) return;
+        const float dmg = std::min(W4_ENERGY_WAVE_BOSS_DMG,
+                                   std::max(0.0f, b.m_health - 1.0f));
+        if (dmg > 0.0f) b.TakeDamage(dmg);
+    };
+    bossHit(m_bomber);
+    bossHit(m_bomber2);
+
+    // Enemy projectiles, bombs, and asteroids inside the radius are
+    // destroyed outright — each affected exactly once, this frame only.
+    for (EnemyProjectile& proj : m_enemyProjectiles)
+    {
+        if (!proj.IsExpired() && inRadius(proj.position))
+        {
+            proj.Destroy();
+        }
+    }
+    for (Bomb& bomb : m_bombs)
+    {
+        if (!bomb.IsFinished() && bomb.WithinRadius(m_energyWaveOrigin,
+                                                    W4_ENERGY_WAVE_RADIUS))
+        {
+            bomb.Destroy();
+        }
+    }
+    for (Asteroid& asteroid : m_asteroids)
+    {
+        if (!asteroid.IsDestroyed() && inRadius(asteroid.position))
+        {
+            asteroid.TakeDamage(99999.0f);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Wave 4 Progression
+// ----------------------------------------------------------------------------
+// Inactive -> Prep when Wave 3 completes (shared 3s hold + "WAVE 4"
+// intro). Prep -> Active spawns TWO Type 3 tactical bombers (m_bomber +
+// m_bomber2, both wave level 5) and parks the post-wave sandbox roster.
+// Active runs the same shared spawn director / 4-active cap as Wave 3
+// with Wave 4's own 2-3-3-4 mini-wave layout (twelve Type 1/2 total);
+// completion needs 6 genuine T1 + 6 genuine T2 kills plus BOTH bombers'
+// FINAL genuine kills — early bomber kills respawn and never count.
+// Complete is terminal and permanent: Game::Update stops running all
+// gameplay the moment this stage is reached, so no further Wave-4 (or
+// any other) spawning, respawning, timers, attacks, or progression can
+// occur. Wave 5 is not implemented and no announcement is shown.
+// ----------------------------------------------------------------------------
+void Game::UpdateWave4(float dt)
+{
+    switch (m_wave4Stage)
+    {
+    case Wave4Stage::Inactive:
+        if (m_wave3Stage == Wave3Stage::Complete)
+        {
+            m_wave4Stage = Wave4Stage::Prep;
+            m_waveNumber = 4;                  // intro text reads "WAVE 4"
+            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            // Wave-4 session rewards: E Shield, Acceleration Bar, and
+            // Rocket (Weapon 5) must all be usable for the whole wave no
+            // matter how it was entered — normal progression or a
+            // dev-menu jump. Every grant is idempotent: players who
+            // earned them earlier keep them, and nothing re-fires the
+            // unlock notifications (those are armed only inside their
+            // own wave-completion cases). Session-only — a new process
+            // starts fully locked again.
+            m_unlocks.Unlock(SessionReward::Weapon5);
+            m_unlocks.Unlock(SessionReward::AccelerationBar);
+            m_player.UnlockDirectionalShield();
+            // Wave-4 special abilities unlock here — the same Inactive
+            // transition serves normal progression AND dev-menu jumps.
+            m_unlocks.Unlock(SessionReward::DamageStones);
+            m_unlocks.Unlock(SessionReward::EnergyWave);
+            m_w4UnlockNoticeTimer = W4_UNLOCK_NOTICE;
+            BuildW4Roster();
+        }
+        break;
+
+    case Wave4Stage::Prep:
+        if (m_respawnPrepTimer <= 0.0f)
+        {
+            // Both tactical bombers must find in-view spots in the same
+            // frame — otherwise the transition retries next frame.
+            Vector2 bomberPos, bomber2Pos;
+            if (TryFindEnemySpawnPos(m_camera.target, {}, bomberPos) &&
+                TryFindEnemySpawnPos(m_camera.target, { bomberPos },
+                                     bomber2Pos))
+            {
+                m_bomber.SetWaveBehavior(5);  // tactical: 3s A/B targeting
+                m_bomber.UseWhiteHitFlash();
+                m_bomber.RespawnAt(bomberPos);
+
+                m_bomber2.SetWaveBehavior(5); // second tactical bomber
+                m_bomber2.UseWhiteHitFlash();
+                m_bomber2.RespawnAt(bomber2Pos);
+                // Both bombers share the same 3s cadence — without a
+                // phase offset their salvos would fire in lockstep
+                // forever (identical interval = zero drift). Shift the
+                // second bomber half a cycle so attacks interleave.
+                m_bomber2.DelayNextAttack(W4_T3_PHASE_OFFSET);
+
+                // Park the post-wave sandbox roster — Wave 4 fields only
+                // its own twelve Type 1/2 + two Type 3. Re-enabled at Complete.
+                m_enemy1Enabled = false;
+                m_frigateEnabled = false;
+                m_torpedoEnabled = false;
+                m_enemy2Enabled = false;
+                m_enemy2FrigateEnabled = false;
+                m_enemy2FighterEnabled = false;
+
+                m_wave4Stage = Wave4Stage::Active;
+                m_w4MiniWave = 0;      // first mini-wave (2 enemies)
+                m_w4SpawnClock = 0.0f;
+            }
+        }
+        break;
+
+    case Wave4Stage::Active:
+        // All fourteen required genuine kills — each bomber flag can
+        // only have been set after the twelve Type 1/2 kills (see bullet
+        // dispatch). Complete is permanent: counters, timers, respawns,
+        // and attack scheduling all halt here and never reset.
+        if (m_w4T1Kills >= W4_T1_REQUIRED && m_w4T2Kills >= W4_T2_REQUIRED &&
+            m_w4T3Defeated && m_w4T3bDefeated)
+        {
+            m_bomber.SetWaveBehavior(0);
+            m_bomber2.SetWaveBehavior(0);
+            m_enemy1Enabled = true;
+            m_frigateEnabled = true;
+            m_torpedoEnabled = true;
+            m_enemy2Enabled = true;
+            m_enemy2FrigateEnabled = true;
+            m_enemy2FighterEnabled = true;
+            m_wave4Stage = Wave4Stage::Complete;
+        }
+        break;
+
+    case Wave4Stage::Complete:
+        break;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// BuildW4Roster — Wave-4 entry point: resets Wave-4 progress, then runs the
+// SAME shared roster construction as Wave 3 (identical composition rules).
+// ----------------------------------------------------------------------------
+void Game::BuildW4Roster()
+{
+    m_w4T1Kills = 0;
+    m_w4T2Kills = 0;
+    m_w4T3Defeated = false;
+    m_w4T3bDefeated = false;
+    m_w4T3Scored = false;
+    m_w4T3bScored = false;
+    m_w4T3RespawnTimer = -1.0f;
+    m_w4T3bRespawnTimer = -1.0f;
+    // Wave-4 special abilities: fresh state each wave entry — no stones,
+    // no boost, no charge, edge trackers reset for the new roster.
+    m_w4Stones.clear();
+    m_w4StoneSpawnTimer = W4_ARENA_SPAWN_INTERVAL;
+    m_damageBoostTimer = 0.0f;
+    m_energyWaveCharge = 0;
+    m_energyWaveFxTimer = 0.0f;
+    m_energyWaveCharging = false;
+    m_energyWaveChargeRadius = 0.0f;
+    m_w4T3WasAlive = false;
+    m_w4T3bWasAlive = false;
+    static const int kMiniWaveSizes[4] = { 2, 3, 3, 4 };
+    BuildWaveRoster(m_w4Roster, W4_T1_REQUIRED, W4_T2_REQUIRED,
+                    kMiniWaveSizes);
+    // Sized to the freshly built roster — one alive-edge flag per slot.
+    m_w4DropWasAlive.assign(m_w4Roster.size(), 0);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW4Bombers — both tactical bombers' updates + launch handling
+// m_bomber's own Update (wander + 3s attack timer, wave level 5) already
+// runs through the shared BomberActive path; m_bomber2 gets its own
+// Update here with the same hazard-avoidance hint (asteroids + W4 roster
+// + m_bomber). Each m_bombRequested pulse picks the targeting method AT
+// RANDOM for that attack — no fixed alternation, both methods possible
+// every wave:
+//   Method A (current):    target = the player's position right now.
+//   Method B (predicted):  target = player position + velocity * lead,
+//                          where lead = (bomb flight time) *
+//                          W4_PREDICTION_FACTOR — a deliberately partial
+//                          intercept so the landing point stays dodgeable.
+// Either way the Bomb locks its target on construction — it never
+// tracks, homes, or re-aims. Same 2s fused air time as Wave 3 bombs.
+// ----------------------------------------------------------------------------
+void Game::UpdateW4Bombers(float dt)
+{
+    // Second tactical bomber: same wander/attack Update as Wave 3's
+    // targeted bomber, with hazard avoidance from asteroids, the live
+    // W4 roster, and m_bomber.
+    if (!m_bomber2.IsDestroyed())
+    {
+        Vector2 avoid = { 0.0f, 0.0f };
+        for (const Asteroid& asteroid : m_asteroids)
+        {
+            if (!asteroid.IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, asteroid.position,
+                                          asteroid.collisionRadius);
+            }
+        }
+        for (const W3EnemySlot& s : m_w4Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, s.t1->position,
+                                          s.t1->radius);
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                          m_bomber2.radius, s.t2->position,
+                                          s.t2->radius);
+            }
+        }
+        if (!m_bomber.IsDestroyed())
+        {
+            AccumulateBomberAvoidance(avoid, m_bomber2.position,
+                                      m_bomber2.radius, m_bomber.position,
+                                      m_bomber.radius);
+        }
+        const float avoidLen = std::hypot(avoid.x, avoid.y);
+        if (avoidLen > BOMBER_AVOID_VECTOR_MAX && avoidLen > 0.0001f)
+        {
+            const float sc = BOMBER_AVOID_VECTOR_MAX / avoidLen;
+            avoid.x *= sc;
+            avoid.y *= sc;
+        }
+        m_bomber2.Update(dt, m_player.m_position, m_camera,
+                         WORLD_EXTENT, WORLD_EXTENT, m_player.m_isDead, avoid);
+    }
+
+    // Launch handling is identical for both tactical bombers — each
+    // attack independently rolls its targeting method.
+    auto launchTactical = [&](EnemyBomber& bomber)
+    {
+        if (bomber.IsDestroyed() || !bomber.m_bombRequested)
+        {
+            return;
+        }
+        bomber.m_bombRequested = false;
+
+        // Wave 4 targeting is ALWAYS predicted-position: estimate where
+        // the player will be when the bomb arrives. Flight time is the
+        // bomb's travel duration at BOMB_SPEED; scaling it by
+        // W4_PREDICTION_FACTOR keeps the lead moderate rather than a
+        // perfect intercept. The destination is captured here — the Bomb
+        // locks its trajectory on construction and never tracks.
+        const float dist = std::hypot(m_player.m_position.x - bomber.position.x,
+                                      m_player.m_position.y - bomber.position.y);
+        const float leadTime = (dist / BOMB_SPEED) * W4_PREDICTION_FACTOR;
+        Vector2 target = {
+            m_player.m_position.x + m_player.m_velocity.x * leadTime,
+            m_player.m_position.y + m_player.m_velocity.y * leadTime };
+        target.x = std::max(-WORLD_EXTENT, std::min(target.x, WORLD_EXTENT));
+        target.y = std::max(-WORLD_EXTENT, std::min(target.y, WORLD_EXTENT));
+
+        m_bombs.emplace_back(bomber.position, target, BOMB_SPEED,
+                             ENEMY3_W3_BOMB_AIRTIME);
+    };
+    launchTactical(m_bomber);
+    launchTactical(m_bomber2);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateW4Respawns — environmental-death respawns for the whole roster
+// Same rule as Wave 3: a destroyed-but-not-defeated enemy returns in-view
+// after ENEMY_RESPAWN_DELAY with accumulated player damage preserved.
+// BOTH tactical bombers follow the same rule — ANY death during Wave 4
+// respawns (early genuine kills included); each bomber's post-twelve
+// kill is final, after which Complete retires it permanently.
+// ----------------------------------------------------------------------------
+void Game::UpdateW4Respawns(float dt)
+{
+    // Roster enemies: the SAME environmental-respawn rules as Wave 3.
+    UpdateRosterRespawns(dt, m_w4Roster);
+
+    // Both tactical bombers: same in-view respawn, BOMBER_RESPAWN_DELAY
+    // cadence. ANY death during Wave 4 respawns — early genuine kills
+    // included; only each bomber's post-twelve kill is final.
+    auto bomberRespawn = [&](EnemyBomber& bomber, float& timer,
+                             float phaseOffset)
+    {
+        if (!bomber.IsDestroyed())
+        {
+            timer = -1.0f;
+            return;
+        }
+        if (timer < 0.0f)
+        {
+            timer = BOMBER_RESPAWN_DELAY;
+            return;
+        }
+        timer -= dt;
+        if (timer <= 0.0f)
+        {
+            std::vector<Vector2> avoid;
+            for (const W3EnemySlot& s : m_w4Roster)
+            {
+                if (s.state != 1) continue;
+                if (s.t1 && !s.t1->IsDestroyed())      avoid.push_back(s.t1->position);
+                else if (s.t2 && !s.t2->IsDestroyed()) avoid.push_back(s.t2->position);
+            }
+            const EnemyBomber& other = (&bomber == &m_bomber) ? m_bomber2 : m_bomber;
+            if (!other.IsDestroyed()) avoid.push_back(other.position);
+            Vector2 pos;
+            if (TryFindEnemySpawnPos(m_camera.target, avoid, pos))
+            {
+                bomber.RespawnAt(pos);
+                // Re-apply the phase offset so a respawned second bomber
+                // can't drift back into lockstep with the first.
+                bomber.DelayNextAttack(phaseOffset);
+            }
+            timer = -1.0f;
+        }
+    };
+    bomberRespawn(m_bomber,  m_w4T3RespawnTimer,  0.0f);
+    bomberRespawn(m_bomber2, m_w4T3bRespawnTimer, W4_T3_PHASE_OFFSET);
+}
+
+// ----------------------------------------------------------------------------
+// Developer Testing Menu (F10)
+// Session-only wave-jump tool for testing. While open the menu owns ALL
+// input and Update() suspends every gameplay update — a full pause. A
+// selection clears every transient combat object, parks every enemy,
+// resets wave-specific progress, then re-enters the chosen wave through
+// its NORMAL stage transitions, so spawning, intros, timers, and enemy
+// behaviors are identical to playing through. Because the jump assigns
+// stage values directly it never runs the wave-completion transition
+// cases — it can never grant rewards (no shield, no W5, no accel) and
+// session unlocks are untouched. Only implemented waves are listed:
+// Waves 1-4 (no Wave 5+ or boss content exists yet).
+// ----------------------------------------------------------------------------
+
+void Game::UpdateDevMenu()
+{
+    // ESC closes without selecting — gameplay resumes exactly as paused.
+    if (IsKeyPressed(KEY_ESCAPE))
+    {
+        m_devMenuOpen = false;
+        return;
+    }
+
+    constexpr int ITEM_COUNT = 5; // WAVE 1..4 + BACK
+    if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W))
+    {
+        m_devMenuSelection = (m_devMenuSelection + ITEM_COUNT - 1) % ITEM_COUNT;
+    }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S))
+    {
+        m_devMenuSelection = (m_devMenuSelection + 1) % ITEM_COUNT;
+    }
+
+    if (IsKeyPressed(KEY_ENTER))
+    {
+        if (m_devMenuSelection >= 4) // BACK — close, resume untouched
+        {
+            m_devMenuOpen = false;
+            return;
+        }
+        DevJumpToWave(m_devMenuSelection + 1);
+        m_devMenuOpen = false;
+    }
+}
+
+void Game::DevJumpToWave(int wave)
+{
+    // --- Transient combat: nothing in flight, queued, or exploding ---
+    m_bullets.clear();
+    m_enemyProjectiles.clear();
+    m_pendingShots.clear();
+    m_bombs.clear();
+    m_projImpacts.clear();
+    m_healingStones.clear();
+    m_w4Stones.clear();
+    m_enemyExplosions.clear();
+    m_asteroidDebris.clear();
+    m_asteroidBlasts.clear();
+    m_asteroidExplosions.clear();
+    m_meteorFlames.clear();
+    m_cosmicMotes.clear();
+    m_collectParticles.clear();
+    m_collectBursts.clear();
+    m_shieldImpacts.clear();
+
+    // --- Every combatant parked: the six fixed enemies, both Type 3
+    // bombers, and both roster waves' slots (slots own their enemies).
+    // The shared asteroid field is ambient environment, not wave state —
+    // it persists exactly as it does across normal wave transitions. ---
+    m_enemy1Enabled = m_frigateEnabled = m_torpedoEnabled = false;
+    m_enemy2Enabled = m_enemy2FrigateEnabled = m_enemy2FighterEnabled = false;
+    m_testEnemy.Destroy();       m_frigate.Destroy();       m_torpedoShip.Destroy();
+    m_testEnemy2.Destroy();      m_enemy2Frigate.Destroy(); m_enemy2Fighter.Destroy();
+    m_bomber.Destroy();          m_bomber2.Destroy();
+    m_w3Roster.clear();
+
+    // --- Wave-specific progress reset. Session-wide stats (score, per-type
+    // kill counters, continuous playtimer) are intentionally preserved. ---
+    m_t1Defeated = m_t2Defeated = m_t3Defeated = false;
+    m_w2M1T1Defeated = m_w2M1T2Defeated = false;
+    m_w2M2T1Defeated = m_w2M2T2Defeated = false;
+    m_w2T3Defeated = false;
+    m_w2MiniDelayTimer = -1.0f;
+    m_w3MiniWave = -1;
+    m_w3SpawnClock = 0.0f;
+    m_w3T1Kills = 0;
+    m_w3T2Kills = 0;
+    m_w3T3EnvDefeated = m_w3T3TgtDefeated = false;
+    m_w3T3EnvScored = m_w3T3TgtScored = false;
+    m_w3T3EnvRespawnTimer = -1.0f;
+    m_w3T3TgtRespawnTimer = -1.0f;
+    m_w4Roster.clear();
+    m_w4MiniWave = -1;
+    m_w4SpawnClock = 0.0f;
+    m_w4T1Kills = 0;
+    m_w4T2Kills = 0;
+    m_w4T3Defeated = false;
+    m_w4T3bDefeated = false;
+    m_w4T3Scored = false;
+    m_w4T3bScored = false;
+    m_w4T3RespawnTimer = -1.0f;
+    m_w4T3bRespawnTimer = -1.0f;
+    m_w4StoneSpawnTimer = W4_ARENA_SPAWN_INTERVAL;
+    m_damageBoostTimer = 0.0f;
+    m_energyWaveCharge = 0;
+    m_energyWaveFxTimer = 0.0f;
+    m_energyWaveCharging = false;
+    m_energyWaveChargeRadius = 0.0f;
+    m_w4UnlockNoticeTimer = 0.0f;
+    m_w4T3WasAlive = false;
+    m_w4T3bWasAlive = false;
+    m_w4DropWasAlive.clear();
+
+    // Stale timers/notices: respawn clocks back to their initial values,
+    // reward banners cleared, activation grace restarted, Wave-1 intro
+    // re-armed (W2/W3 intros run on their own Prep holds instead).
+    m_enemy1RespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_frigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_torpedoRespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_enemy2RespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_enemy2FrigateRespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_enemy2FighterRespawnTimer = ENEMY_RESPAWN_DELAY;
+    m_bomberRespawnTimer = BOMBER_RESPAWN_DELAY;
+    m_shieldUnlockNoticeTimer = 0.0f;
+    m_w2RewardNoticeTimer = 0.0f;
+    m_respawnPrepTimer = 0.0f;
+    m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
+    m_waveAnnouncementTimer = WAVE_INTRO_DURATION;
+
+    // --- Re-enter through the normal stage transitions ---
+    if (wave == 1)
+    {
+        m_waveNumber = 1;
+        // Wave-1 pacing is applied once in the ctor — restore it here or
+        // a replay after Wave 2 would inherit the Wave-2 behavior dial.
+        m_testEnemy.SetWaveBehavior(1);
+        m_wave1Stage = WaveStage::Announcement; // intro -> Fighter + Bomber
+        m_wave2Stage = Wave2Stage::Inactive;
+        m_wave3Stage = Wave3Stage::Inactive;
+        m_wave4Stage = Wave4Stage::Inactive;
+    }
+    else if (wave == 2)
+    {
+        // wave1Stage=Complete is assigned directly: the TorpedoShip /
+        // Finishing cases that grant the directional-shield unlock never
+        // run, so skipping Wave 1 grants nothing. UpdateWave2's Inactive
+        // case then performs the normal Prep -> mini-wave sequence.
+        m_wave1Stage = WaveStage::Complete;
+        m_wave2Stage = Wave2Stage::Inactive;
+        m_wave3Stage = Wave3Stage::Inactive;
+        m_wave4Stage = Wave4Stage::Inactive;
+    }
+    else if (wave == 3)
+    {
+        // wave2Stage=Complete is assigned directly: the MiniWave2 ->
+        // Complete case that grants Weapon 5 + Acceleration never runs,
+        // so skipping Wave 2 grants nothing. UpdateWave3's Inactive case
+        // builds the roster and performs the normal Prep -> Active
+        // sequence.
+        m_wave1Stage = WaveStage::Complete;
+        m_wave2Stage = Wave2Stage::Complete;
+        m_wave3Stage = Wave3Stage::Inactive;
+        m_wave4Stage = Wave4Stage::Inactive;
+    }
+    else // wave == 4
+    {
+        // wave3Stage=Complete is assigned directly: Wave 3 grants no
+        // rewards, but the assignment keeps the transition semantics
+        // identical — UpdateWave4's Inactive case builds the roster and
+        // performs the normal Prep -> Active sequence.
+        m_wave1Stage = WaveStage::Complete;
+        m_wave2Stage = Wave2Stage::Complete;
+        m_wave3Stage = Wave3Stage::Complete;
+        m_wave4Stage = Wave4Stage::Inactive;
+    }
+}
+
+void Game::DrawDevMenu() const
+{
+    // Centered developer panel — same font family and color language as
+    // the HUD (gold title, yellow selection), deliberately plain so it
+    // reads as a test tool rather than game UI.
+    constexpr int FONT_SIZE = 20;
+    constexpr int ROW_H = 32;
+    constexpr int PANEL_W = 360;
+    constexpr int PANEL_H = 78 + ROW_H * 5 + 34;
+
+    const int px = (m_screenWidth - PANEL_W) / 2;
+    const int py = (m_screenHeight - PANEL_H) / 2;
+
+    DrawRectangle(px, py, PANEL_W, PANEL_H, Color{ 8, 14, 30, 235 });
+    DrawRectangleLines(px, py, PANEL_W, PANEL_H, Color{ 70, 110, 200, 255 });
+
+    constexpr const char* TITLE = "DEVELOPER TESTING MENU";
+    DrawText(TITLE,
+             px + (PANEL_W - MeasureText(TITLE, 22)) / 2, py + 16, 22, GOLD);
+
+    static constexpr const char* ITEMS[] = { "WAVE 1", "WAVE 2", "WAVE 3",
+                                             "WAVE 4", "BACK" };
+    for (int i = 0; i < 5; ++i)
+    {
+        const bool sel = (i == m_devMenuSelection);
+        const Color col = sel ? YELLOW : LIGHTGRAY;
+        DrawText(sel ? ">" : " ", px + 30, py + 60 + i * ROW_H, FONT_SIZE, col);
+        const int labelW = MeasureText(ITEMS[i], FONT_SIZE);
+        DrawText(ITEMS[i], px + 56 + (PANEL_W - 56 - labelW) / 2,
+                 py + 60 + i * ROW_H, FONT_SIZE, col);
+    }
+
+    constexpr const char* HINT = "UP/DOWN select - ENTER confirm - ESC/F10 close";
+    DrawText(HINT,
+             px + (PANEL_W - MeasureText(HINT, 12)) / 2,
+             py + PANEL_H - 24, 12, GRAY);
+}
+
+// ----------------------------------------------------------------------------
+// ResolveW3Collisions — Wave-3 non-player destruction rules
+// Roster enemies obey the same collision contract as the Bomber: contact
+// with an asteroid or another enemy destroys BOTH parties (each plays its
+// own matched destruction strip); contact with the player damages the
+// player and destroys the enemy (handled in CheckEnemyPlayerContacts).
+// All of these are ENVIRONMENTAL deaths — Destroy() preserves HP and the
+// respawn timers bring the hull back; no score, no kill credit.
+// ----------------------------------------------------------------------------
+void Game::ResolveW3Collisions()
+{
+    if (m_player.m_isDead || m_transportTimer > 0.0f ||
+        m_enemiesSuppressed || m_respawnPrepTimer > 0.0f)
+    {
+        return;
+    }
+    EnemyBomber* bombers[] = { &m_bomber, &m_bomber2 };
+    ResolveRosterCollisions(m_w3Roster, bombers, 2);
+
+    // Targeted bomber vs asteroids (the environmental bomber's asteroid
+    // rule already runs inside ResolveBomberMutualDestruction).
+    if (!m_bomber2.IsDestroyed())
+    {
+        for (Asteroid& asteroid : m_asteroids)
+        {
+            if (asteroid.IsDestroyed() ||
+                !m_bomber2.Touches(asteroid.position, asteroid.collisionRadius))
+            {
+                continue;
+            }
+            const Vector2 contact = {
+                (m_bomber2.position.x + asteroid.position.x) * 0.5f,
+                (m_bomber2.position.y + asteroid.position.y) * 0.5f };
+            SpawnAsteroidExplosion(contact, m_bomber2.radius + asteroid.collisionRadius);
+            SpawnAsteroidBlast(contact, m_bomber2.radius + asteroid.collisionRadius);
+            SpawnAsteroidDebris(contact, m_bomber2.radius + asteroid.collisionRadius);
+            TriggerAsteroidExplosionSound();
+            asteroid.TakeDamage(99999.0f);
+            SpawnEnemyExplosion(m_bomber2.position, 3, m_bomber2.m_visualVariant,
+                                ENEMY3_DRAW_SIZE);
+            m_bomber2.Destroy();
+            break;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ResolveW4Collisions — Wave 4's non-player destruction pass: the shared
+// roster rules with BOTH tactical bombers, plus the second bomber's own
+// asteroid rule (m_bomber's asteroid rule already runs inside
+// ResolveBomberMutualDestruction). Mirrors ResolveW3Collisions exactly.
+// ----------------------------------------------------------------------------
+void Game::ResolveW4Collisions()
+{
+    if (m_player.m_isDead || m_transportTimer > 0.0f ||
+        m_enemiesSuppressed || m_respawnPrepTimer > 0.0f)
+    {
+        return;
+    }
+    EnemyBomber* bombers[] = { &m_bomber, &m_bomber2 };
+    ResolveRosterCollisions(m_w4Roster, bombers, 2);
+
+    // Second tactical bomber vs asteroids — same mutual rule as Wave 3.
+    if (!m_bomber2.IsDestroyed())
+    {
+        for (Asteroid& asteroid : m_asteroids)
+        {
+            if (asteroid.IsDestroyed() ||
+                !m_bomber2.Touches(asteroid.position, asteroid.collisionRadius))
+            {
+                continue;
+            }
+            const Vector2 contact = {
+                (m_bomber2.position.x + asteroid.position.x) * 0.5f,
+                (m_bomber2.position.y + asteroid.position.y) * 0.5f };
+            SpawnAsteroidExplosion(contact, m_bomber2.radius + asteroid.collisionRadius);
+            SpawnAsteroidBlast(contact, m_bomber2.radius + asteroid.collisionRadius);
+            SpawnAsteroidDebris(contact, m_bomber2.radius + asteroid.collisionRadius);
+            TriggerAsteroidExplosionSound();
+            asteroid.TakeDamage(99999.0f);
+            SpawnEnemyExplosion(m_bomber2.position, 3, m_bomber2.m_visualVariant,
+                                ENEMY3_DRAW_SIZE);
+            m_bomber2.Destroy();
+            break;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ResolveRosterCollisions - shared non-player destruction rules for the
+// roster waves (Waves 3 and 4). Roster enemies obey the same collision
+// contract as the Bomber: contact with an asteroid or another enemy
+// destroys BOTH parties (each plays its own matched destruction strip);
+// contact with the player damages the player and destroys the enemy
+// (handled in CheckEnemyPlayerContacts). All of these are ENVIRONMENTAL
+// deaths - Destroy() preserves HP and the respawn timers bring the hull
+// back; no score, no kill credit. bombers[] lists the wave's Type 3
+// combatants (W3: both; W4: the tactical bomber only) for roster-vs-
+// bomber mutual destruction and bomber-vs-bomber pairs.
+// ----------------------------------------------------------------------------
+void Game::ResolveRosterCollisions(std::vector<W3EnemySlot>& roster,
+                                   EnemyBomber** bombers, int bomberCount)
+{
+    if (m_player.m_isDead || m_transportTimer > 0.0f ||
+        m_enemiesSuppressed || m_respawnPrepTimer > 0.0f)
+    {
+        return;
+    }
+
+    // Enemy and EnemyInterceptor share no base class - dispatch through
+    // a generic lambda so each call site stays type-correct.
+    auto withEnemy = [](W3EnemySlot& s, auto&& fn)
+    {
+        if (s.t1) fn(*s.t1); else fn(*s.t2);
+    };
+    auto slotAlive = [](const W3EnemySlot& s)
+    {
+        return s.state == 1 &&
+               ((s.t1 && !s.t1->IsDestroyed()) ||
+                (s.t2 && !s.t2->IsDestroyed()));
+    };
+
+    // Roster vs asteroids: both explode at the contact point.
+    for (W3EnemySlot& s : roster)
+    {
+        if (!slotAlive(s)) continue;
+        for (Asteroid& asteroid : m_asteroids)
+        {
+            bool hit = false;
+            withEnemy(s, [&](auto& enemy)
+            {
+                hit = !asteroid.IsDestroyed() &&
+                      enemy.Touches(asteroid.position, asteroid.collisionRadius);
+            });
+            if (!hit) continue;
+            Vector2 enemyPos; float enemyRadius = 0.0f;
+            withEnemy(s, [&](auto& enemy)
+            {
+                enemyPos = enemy.position;
+                enemyRadius = enemy.radius;
+            });
+            const Vector2 contact = {
+                (enemyPos.x + asteroid.position.x) * 0.5f,
+                (enemyPos.y + asteroid.position.y) * 0.5f };
+            SpawnAsteroidExplosion(contact, enemyRadius + asteroid.collisionRadius);
+            SpawnAsteroidBlast(contact, enemyRadius + asteroid.collisionRadius);
+            SpawnAsteroidDebris(contact, enemyRadius + asteroid.collisionRadius);
+            TriggerAsteroidExplosionSound();
+            asteroid.TakeDamage(99999.0f);
+            SpawnEnemyExplosion(enemyPos, s.type, s.form,
+                                s.type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            withEnemy(s, [](auto& enemy) { enemy.Destroy(); });
+            break; // one asteroid kill per enemy per frame
+        }
+    }
+
+    // Roster vs roster: both explode.
+    for (size_t i = 0; i < roster.size(); ++i)
+    {
+        if (!slotAlive(roster[i])) continue;
+        for (size_t j = i + 1; j < roster.size(); ++j)
+        {
+            if (!slotAlive(roster[j])) continue;
+            bool touch = false;
+            Vector2 posA, posB; float radA = 0.0f, radB = 0.0f;
+            withEnemy(roster[i], [&](auto& a)
+            {
+                withEnemy(roster[j], [&](auto& b)
+                {
+                    touch = a.Touches(b.position, b.radius);
+                    posA = a.position; posB = b.position;
+                    radA = a.radius;   radB = b.radius;
+                });
+            });
+            if (!touch) continue;
+            (void)radA; (void)radB;
+            SpawnEnemyExplosion(posA, roster[i].type, roster[i].form,
+                                roster[i].type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            SpawnEnemyExplosion(posB, roster[j].type, roster[j].form,
+                                roster[j].type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            withEnemy(roster[i], [](auto& e) { e.Destroy(); });
+            withEnemy(roster[j], [](auto& e) { e.Destroy(); });
+        }
+    }
+
+    // Roster vs each bomber: mutual destruction.
+    for (W3EnemySlot& s : roster)
+    {
+        if (!slotAlive(s)) continue;
+        for (int b = 0; b < bomberCount; ++b)
+        {
+            EnemyBomber& bomber = *bombers[b];
+            if (bomber.IsDestroyed()) continue;
+            bool touch = false;
+            Vector2 enemyPos;
+            withEnemy(s, [&](auto& enemy)
+            {
+                touch = enemy.Touches(bomber.position, bomber.radius);
+                enemyPos = enemy.position;
+            });
+            if (!touch) continue;
+            SpawnEnemyExplosion(enemyPos, s.type, s.form,
+                                s.type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+            SpawnEnemyExplosion(bomber.position, 3, bomber.m_visualVariant,
+                                ENEMY3_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            withEnemy(s, [](auto& enemy) { enemy.Destroy(); });
+            bomber.Destroy();
+        }
+    }
+
+    // Bomber vs bomber: mutual destruction (no-op for single-bomber waves).
+    for (int i = 0; i < bomberCount; ++i)
+    {
+        for (int j = i + 1; j < bomberCount; ++j)
+        {
+            EnemyBomber& a = *bombers[i];
+            EnemyBomber& b = *bombers[j];
+            if (a.IsDestroyed() || b.IsDestroyed() ||
+                !a.Touches(b.position, b.radius))
+            {
+                continue;
+            }
+            SpawnEnemyExplosion(a.position, 3, a.m_visualVariant,  ENEMY3_DRAW_SIZE);
+            SpawnEnemyExplosion(b.position, 3, b.m_visualVariant, ENEMY3_DRAW_SIZE);
+            TriggerAsteroidExplosionSound();
+            a.Destroy();
+            b.Destroy();
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// W3KillCredit - Wave-3 entry point for a roster enemy's GENUINE player kill.
+// ----------------------------------------------------------------------------
+void Game::W3KillCredit(W3EnemySlot& slot)
+{
+    RosterKillCredit(slot, m_w3T1Kills, m_w3T2Kills);
+}
+
+// ----------------------------------------------------------------------------
+// RosterKillCredit - shared genuine-kill bookkeeping for the roster waves
+// (Waves 3 and 4). Awards score once, counts toward the wave's own
+// per-type requirement, marks the slot permanently Defeated (state 2 -
+// never respawns, never re-counts), and plays the matched destruction
+// strip. Environmental deaths never reach this - they keep state 1 and
+// respawn through the roster respawn pass.
+// ----------------------------------------------------------------------------
+void Game::RosterKillCredit(W3EnemySlot& slot, int& t1Kills, int& t2Kills)
+{
+    slot.state = 2;
+    slot.counted = true;
+    if (slot.t1)
+    {
+        m_score += ENEMY1_KILL_SCORE;
+        ++t1Kills;
+        SpawnEnemyExplosion(slot.t1->position, 1, slot.t1->m_visualVariant,
+                            ENEMY_DRAW_SIZE);
+    }
+    else
+    {
+        m_score += ENEMY2_KILL_SCORE;
+        ++t2Kills;
+        SpawnEnemyExplosion(slot.t2->position, 2, slot.t2->m_visualVariant,
+                            ENEMY2_DRAW_SIZE);
+    }
+}
+
+
 bool Game::BomberActive() const
 {
     // The Bomber exists from the Fighter stage onward (it spawned with the
@@ -2881,13 +5432,14 @@ bool Game::BomberActive() const
     return m_wave1Stage != WaveStage::Announcement;
 }
 
-void Game::AccumulateBomberAvoidance(Vector2& avoid, Vector2 hazardPos,
+void Game::AccumulateBomberAvoidance(Vector2& avoid, Vector2 originPos,
+                                     float originRadius, Vector2 hazardPos,
                                      float hazardRadius) const
 {
-    const float dx = m_bomber.position.x - hazardPos.x;
-    const float dy = m_bomber.position.y - hazardPos.y;
+    const float dx = originPos.x - hazardPos.x;
+    const float dy = originPos.y - hazardPos.y;
     const float dist = std::hypot(dx, dy);
-    const float reach = hazardRadius + m_bomber.radius + BOMBER_AVOID_MARGIN;
+    const float reach = hazardRadius + originRadius + BOMBER_AVOID_MARGIN;
     if (dist <= 0.001f || dist >= reach)
     {
         return;
@@ -2977,14 +5529,22 @@ void Game::UpdateBomberRespawn(float dt)
     // bomb behavior only stops after its genuine player-caused defeat.
     if (m_bomber.IsDestroyed())
     {
-        // A GENUINE player kill (m_t3Defeated) retires the Bomber for the
-        // rest of the wave — it must never respawn while a wave stage is
-        // still active, or it could be shot again for duplicate score.
-        // Only environmental deaths (ram, mutual destruction) may return
-        // it mid-wave. Post-wave (Complete) the sandbox respawn is
-        // unconditional, matching every other enemy.
+        // A GENUINE player kill retires the Bomber for the rest of its
+        // wave — it must never respawn while that wave is still active,
+        // or it could be shot again for duplicate score. Only
+        // environmental deaths (ram, mutual destruction) may return it
+        // mid-wave. Post-wave the sandbox respawn is unconditional,
+        // matching every other enemy. Wave 2 uses its own flag.
         const bool waveRetired =
-            (m_wave1Stage != WaveStage::Complete) && m_t3Defeated;
+            ((m_wave1Stage != WaveStage::Complete) && m_t3Defeated) ||
+            ((m_wave2Stage == Wave2Stage::MiniWave1 ||
+              m_wave2Stage == Wave2Stage::MiniWave2) && m_w2T3Defeated) ||
+            // Wave 4's completion is permanent: its tactical bombers were
+            // genuinely defeated to finish the wave, so they must never
+            // re-enter play — no Wave-4 respawning or attack scheduling
+            // after Complete. A dev-menu jump resets stage + flags together.
+            ((m_wave4Stage == Wave4Stage::Complete) && m_w4T3Defeated &&
+             m_w4T3bDefeated);
         if (!waveRetired)
         {
             m_bomberRespawnTimer -= dt;
@@ -3007,14 +5567,22 @@ void Game::UpdateBomberRespawn(float dt)
             addIfAlive(m_enemy2Frigate,  m_enemy2FrigateEnabled);
             addIfAlive(m_enemy2Fighter,  m_enemy2FighterEnabled);
 
+            // In-view spawn while ANY wave is active (Wave 1 stages, the
+            // Wave-2 prep hold, or either mini-wave); the world-ring spawn
+            // is reserved for the post-wave sandbox.
+            const bool waveActive =
+                (m_wave1Stage != WaveStage::Complete) ||
+                (m_wave2Stage != Wave2Stage::Inactive &&
+                 m_wave2Stage != Wave2Stage::Complete);
+
             for (int attempt = 0; attempt < 10; ++attempt)
             {
                 Vector2 pos;
                 const bool found =
-                    (m_wave1Stage == WaveStage::Complete)
-                        ? TryFindBomberSpawnPos(pos)
-                        : TryFindEnemySpawnPos(m_camera.target, avoid, pos,
-                                               BOMBER_SPAWN_ASTEROID_CLEARANCE);
+                    waveActive
+                        ? TryFindEnemySpawnPos(m_camera.target, avoid, pos,
+                                               BOMBER_SPAWN_ASTEROID_CLEARANCE)
+                        : TryFindBomberSpawnPos(pos);
                 if (!found)
                 {
                     break; // no valid spot — retry next frame

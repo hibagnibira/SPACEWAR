@@ -34,6 +34,7 @@
 #pragma once
 
 #include <vector>
+#include <memory>
 #include "Player.h"
 #include "Bullet.h"
 #include "Enemy.h"
@@ -41,6 +42,7 @@
 #include "Boss.h"
 #include "AssetManager.h"
 #include "HealingStone.h"
+#include "Wave4Stone.h"
 #include "EnemyInterceptor.h"
 #include "EnemyProjectile.h"
 #include "EnemyBomber.h"
@@ -48,6 +50,7 @@
 #include "ProjectileSkin.h"
 #include "ProjectileImpact.h"
 #include "SpaceBackground.h"
+#include "UnlockProgress.h"
 
 enum class GameState
 {
@@ -72,6 +75,11 @@ private:
     int   m_screenHeight;
     float m_worldWidth;
     float m_worldHeight;
+
+    // Session unlock registry (declared before m_player so it is
+    // constructed first — Game passes its address into the Player ctor).
+    // Session-scoped only: nothing persists to disk.
+    UnlockProgress m_unlocks;
 
     Player   m_player; // Game owns the Player instance
     Camera2D m_camera; // Game owns and manages the Camera2D instance
@@ -127,6 +135,22 @@ private:
 
     std::vector<HealingStone> m_healingStones; // Active healing pickups
     float m_stoneSpawnTimer;                   // Countdown to next spawn attempt
+
+    // Wave-4 special abilities: collectible stones + their effects.
+    // DamageBooster stones spawn randomly in the arena; Energy stones
+    // drop from defeated enemies. Both expire after W4_STONE_LIFETIME.
+    std::vector<Wave4Stone> m_w4Stones;   // Active booster/energy pickups
+    float m_w4StoneSpawnTimer;            // Countdown to next booster spawn
+    float m_damageBoostTimer;             // >0: x2 weapon damage remaining (s)
+    int   m_energyWaveCharge;             // Energy Stones banked (0..10)
+    float m_energyWaveFxTimer;            // Expansion-ring animation left (s)
+    Vector2 m_energyWaveOrigin;           // Ring centre (player pos at cast)
+    bool  m_energyWaveCharging;           // Q held at full charge: ring growing
+    float m_energyWaveChargeRadius;       // Current charging-ring radius (px)
+    float m_w4UnlockNoticeTimer;          // "STONES UNLOCKED" banner time (s)
+    std::vector<char> m_w4DropWasAlive;   // per-slot alive edge tracking
+    bool  m_w4T3WasAlive;                 // m_bomber alive edge tracking
+    bool  m_w4T3bWasAlive;                // m_bomber2 alive edge tracking
 
     // Asteroids: environmental hazards drifting through the world.
     // Game owns the collection, spawning, culling, and collision checks;
@@ -302,11 +326,125 @@ private:
     int       m_waveNumber;
     float     m_waveAnnouncementTimer; // seconds left on the intro text
 
-    // Wave-1 playtime: accumulates only while a wave stage is active —
-    // the intro countdown and respawn preparation are excluded. Frozen
-    // at genuine completion; the final MM:SS stays visible on the HUD.
-    float m_wave1Timer;
-    bool  m_wave1TimerRunning;
+    // Continuous game playtime (testing): arms when Wave-1 gameplay begins
+    // (after the intro), accumulates across every wave/mini-wave, excludes
+    // all preparation periods, and is never reset by wave transitions or
+    // enemy respawns. The value stays on the HUD for the whole run.
+    float m_gameTimer;
+    bool  m_gameTimerRunning;
+
+    // Wave-1 reward notice: > 0 shows the centered "NEW SHIELD UNLOCKED!"
+    // banner. Armed once when Wave 1 genuinely completes.
+    float m_shieldUnlockNoticeTimer;
+
+    // Wave-2 reward notice: > 0 shows the centered two-line
+    // "W5 UNLOCKED" / "ACCELERATION UNLOCKED" banner. Armed once when
+    // Wave 2 genuinely completes.
+    float m_w2RewardNoticeTimer;
+
+    // Developer testing menu (F10): session-only wave-jump tool. While
+    // open it owns all input and suspends every gameplay update. A wave
+    // selection re-enters through the normal stage transitions, so it
+    // can never grant wave-completion rewards.
+    bool m_devMenuOpen;
+    int  m_devMenuSelection;
+
+    // Wave 2 progression: after Wave 1 completes, the shared 3s prep hold
+    // (m_respawnPrepTimer) runs, then two consecutive mini-waves spawn —
+    // MiniWave1: Type 1 Fighter + Type 2 Torpedo Ship; MiniWave2:
+    // Type 2 Fighter + Type 1 Frigate. The Type 3 Bomber joins at the
+    // start of Wave 2 and fights independently until genuinely defeated.
+    // Each mini-wave completes only when BOTH of its enemies are genuinely
+    // defeated by player projectiles; Wave 2 completes when all four
+    // mini-wave kills AND the Bomber kill are registered.
+    enum class Wave2Stage { Inactive, Prep, MiniWave1, MiniWave2, Complete };
+    Wave2Stage m_wave2Stage;
+    bool m_w2M1T1Defeated;  // MiniWave1 Type 1 Fighter  (m_testEnemy)
+    bool m_w2M1T2Defeated;  // MiniWave1 Type 2 Torpedo (m_testEnemy2)
+    bool m_w2M2T1Defeated;  // MiniWave2 Type 1 Frigate  (m_frigate)
+    bool m_w2M2T2Defeated;  // MiniWave2 Type 2 Fighter (m_enemy2Fighter)
+    bool m_w2T3Defeated;    // Wave-2 Bomber             (m_bomber)
+    // Gap between the two mini-waves: armed to WAVE2_MINI_DELAY the frame
+    // both MiniWave1 kills register; MiniWave2 spawns only after it
+    // counts down. -1 = not armed.
+    float m_w2MiniDelayTimer;
+
+    // Wave 3 progression: after Wave 2 completes, the shared 3s prep hold
+    // runs ("WAVE 3" intro), then ten Type 1/2 enemies arrive in random
+    // groups of 2-3 under a 4-active cap, plus TWO independent Type 3
+    // bombers — m_bomber as the environmental bomber (level 3) and
+    // m_bomber2 as the targeted-sequence bomber (level 4). Wave 3
+    // completes only after 5 genuine Type-1 kills + 5 genuine Type-2
+    // kills AND both bombers' FINAL genuine kills (which can only count
+    // once all ten Type 1/2 are down — earlier bomber kills respawn).
+    enum class Wave3Stage { Inactive, Prep, Active, Complete };
+    Wave3Stage m_wave3Stage;
+
+    // One scheduled Type 1/2 combatant. type selects the class
+    // (1 = Enemy, 2 = EnemyInterceptor); form is the variant index;
+    // state: 0 = pending spawn, 1 = active, 2 = genuinely defeated.
+    struct W3EnemySlot
+    {
+        int  type;
+        int  form;
+        int  miniWave;       // 0-3 — fixed 2-2-3-3 progression
+        int  group;
+        int  state;
+        float spawnDelay;    // seconds on m_w3SpawnClock when it may arrive
+        float respawnTimer;  // environmental-death respawn countdown (-1 idle)
+        bool counted;        // genuine kill already registered
+        std::unique_ptr<Enemy>            t1;
+        std::unique_ptr<EnemyInterceptor> t2;
+    };
+    std::vector<W3EnemySlot> m_w3Roster; // exactly 10 entries
+    int   m_w3MiniWave;       // current mini-wave index (0-3); -1 = not started
+    float m_w3SpawnClock;      // per-mini-wave arrival clock
+    int   m_w3T1Kills;         // genuine Type-1 kills this wave (need 5)
+    int   m_w3T2Kills;         // genuine Type-2 kills this wave (need 5)
+
+    // Wave-3 Type 3 pair. m_bomber = environmental (level 3), m_bomber2 =
+    // targeted sequence (level 4). Early genuine kills respawn; the final
+    // kill (only possible after all ten Type 1/2 are down) sets the flag.
+    // Score is awarded once per bomber, on its first genuine kill.
+    EnemyBomber m_bomber2;
+    float m_w3T3EnvRespawnTimer;
+    float m_w3T3TgtRespawnTimer;
+    bool  m_w3T3EnvDefeated;   // environmental bomber's final kill registered
+    bool  m_w3T3TgtDefeated;   // targeted bomber's final kill registered
+    bool  m_w3T3EnvScored;
+    bool  m_w3T3TgtScored;
+
+    // Wave 4 progression: after Wave 3 completes, the shared 3s prep hold
+    // runs ("WAVE 4" intro), then five Type 1 + five Type 2 enemies arrive
+    // under the same 2-2-3-3 mini-wave director / 4-active cap as Wave 3,
+    // plus ONE Type 3 tactical bomber (m_bomber at wave level 5). Its
+    // attacks fire every 3s and each launch randomly picks either
+    // current-position or predicted-position targeting — the Bomb itself
+    // still locks its target at launch and never tracks. Wave 4 completes
+    // only after 6 genuine Type-1 + 6 genuine Type-2 kills AND BOTH Type
+    // 3 bombers' FINAL genuine kills (earlier bomber kills respawn).
+    enum class Wave4Stage { Inactive, Prep, Active, Complete };
+    Wave4Stage m_wave4Stage;
+
+    // Wave 4 reuses the W3EnemySlot roster record — same slot semantics
+    // (type/form/miniWave/state/respawnTimer/counted + owned enemy).
+    std::vector<W3EnemySlot> m_w4Roster; // exactly 12 entries
+    int   m_w4MiniWave;       // current mini-wave index (0-3); -1 = not started
+    float m_w4SpawnClock;     // per-mini-wave arrival clock
+    int   m_w4T1Kills;         // genuine Type-1 kills this wave (need 6)
+    int   m_w4T2Kills;         // genuine Type-2 kills this wave (need 6)
+
+    // Wave-4 Type 3s (TWO tactical bombers — m_bomber + m_bomber2, both at
+    // wave level 5 with random A/B targeting). Early genuine kills
+    // respawn; each bomber's final kill — only possible after all twelve
+    // Type 1/2 are down — sets its own defeat flag. Score is awarded
+    // once per bomber, on its first genuine kill.
+    float m_w4T3RespawnTimer;
+    float m_w4T3bRespawnTimer;
+    bool  m_w4T3Defeated;      // m_bomber's final kill registered
+    bool  m_w4T3bDefeated;     // m_bomber2's final kill registered
+    bool  m_w4T3Scored;
+    bool  m_w4T3bScored;
 
     // Post-respawn preparation: armed once when the player respawns; while
     // > 0 enemies hold position and cannot attack or deal contact damage.
@@ -427,7 +565,51 @@ private:
     void CheckBulletEnemyHits();
     void UpdateEnemyRespawns(float dt);
     void UpdateBomberRespawn(float dt);
+    void UpdateWave2(float dt);
     void UpdateWave1(float dt); // Wave stage transitions + sequential spawn
+    void UpdateWave3(float dt); // Wave 3 stage + spawn-director transitions
+    void UpdateWave4(float dt); // Wave 4 stage + spawn-director transitions
+    void BuildW3Roster();       // random forms/groups for the 10 enemies
+    void UpdateW3Spawns(float dt);   // director: due arrivals under the cap
+    void UpdateW3Enemies(float dt);  // AI updates + fire for roster slots
+    void UpdateW3Bombers(float dt);// both Type 3 updates + bomb launches
+    void UpdateW3Respawns(float dt);// environmental-death respawn timers
+    void ResolveW3Collisions(); // W3 enemy/enemy, enemy/asteroid, bomber pairs
+    void ResolveW4Collisions(); // W4 roster + both tactical bombers
+    void BuildW4Roster();       // Wave-4 progress reset + shared roster build
+    void UpdateW4Bombers(float dt);// tactical bombers: random A/B targeting
+    void UpdateW4Respawns(float dt);// roster respawns + both bomber timers
+    void UpdateWave4Stones(float dt);   // stones: spawn/drop/collect/Q-wave
+    void TrySpawnArenaStone();          // arena Energy Stone spawn attempt
+    void MaybeDropStone(Vector2 pos, Wave4StoneKind kind,
+                        float chance);  // death/hit drop roll
+    void ActivateEnergyWave();          // Q: radial clear + boss damage
+
+    // Shared roster-wave machinery — the SAME mini-wave system Waves 3
+    // and 4 both run: roster construction (all six forms, shuffled
+    // arrival, fixed 2-2-3-3 mini-waves), the spawn director (genuine-kill
+    // gating, member gap, 4-active cap), roster AI/fire, environmental
+    // respawns, non-player collision rules, and genuine-kill credit.
+    // Parameterized on the wave's own roster/state so each wave keeps
+    // independent counters and slots.
+    void BuildWaveRoster(std::vector<W3EnemySlot>& roster,
+                         int t1Count, int t2Count,
+                         const int miniWaveSizes[4]);
+    void UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
+                             int& miniWave, float& spawnClock,
+                             int waveLevel);
+    void UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster);
+    void UpdateRosterRespawns(float dt, std::vector<W3EnemySlot>& roster);
+    void ResolveRosterCollisions(std::vector<W3EnemySlot>& roster,
+                                 EnemyBomber* bombers[], int bomberCount);
+    void RosterKillCredit(W3EnemySlot& slot, int& t1Kills, int& t2Kills);
+
+    // Developer testing menu (F10): input handling while open, the
+    // wave-jump reset/re-entry, and the on-screen panel.
+    void UpdateDevMenu();
+    void DevJumpToWave(int wave); // 1..4 — implemented waves only
+    void DrawDevMenu() const;
+    void W3KillCredit(W3EnemySlot& slot); // genuine kill: score + counters
 
     // True while the Bomber (Type 3) may act: every stage after the
     // announcement (it spawns alongside the Fighter and fights
@@ -436,9 +618,11 @@ private:
     bool BomberActive() const;
     bool TryFindBomberSpawnPos(Vector2& outPos) const;
     // Adds this hazard's repulsion contribution to `avoid` (Bomber steering
-    // hint) — weighted by proximity out to hazard radius + Bomber radius +
-    // BOMBER_AVOID_MARGIN.
-    void AccumulateBomberAvoidance(Vector2& avoid, Vector2 hazardPos,
+    // hint) — weighted by proximity out to hazard radius + origin radius +
+    // BOMBER_AVOID_MARGIN. originPos/originRadius identify WHICH bomber is
+    // steering (Wave 3 fields two).
+    void AccumulateBomberAvoidance(Vector2& avoid, Vector2 originPos,
+                                   float originRadius, Vector2 hazardPos,
                                    float hazardRadius) const;
 
 public:

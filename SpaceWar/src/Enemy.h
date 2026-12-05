@@ -60,6 +60,17 @@ constexpr int   ENEMY1_PREDICT_IN_CYCLE = 1;    // predictive shots per cycle
 constexpr float WAVE_EASY_FIRE_MULT   = 2.0f;  // fire interval multiplier
 constexpr float WAVE_EASY_SPEED_MULT  = 0.75f; // movement speed multiplier
 
+// Wave-2 pacing: a touch gentler than the normal profile — slightly
+// slower movement and a longer gap between shots. Same per-enemy scope
+// as the Wave-1 easy mode; Wave 1 and sandbox are unaffected.
+constexpr float WAVE2_T1_SPEED_MULT = 0.9f;  // movement speed multiplier
+constexpr float WAVE2_T1_FIRE_MULT  = 1.3f;  // fire interval multiplier
+
+// Wave-4 pacing: roster Type 1/2 enemies move slightly slower than the
+// Wave-3 profile (wave level 6). Fire cadence, health, damage, and all
+// movement patterns are unchanged — only final velocity scales.
+constexpr float W4_ROSTER_SPEED_MULT = 0.9f; // movement speed multiplier
+
 // Predictive aim: lead the player by projectile travel time, capped so
 // long-range shots cannot over-anticipate. Stationary players produce
 // ~zero lead automatically (velocity ~ 0).
@@ -69,12 +80,13 @@ constexpr float ENEMY1_AIM_MAX_LEAD        = 280.0f;// px — hard cap on aim le
 // ----------------------------------------------------------------------------
 // Type 1 forms (variant index = skin-table slot):
 //   0 Fighter      — follow-behind hit-and-run (existing behaviour)
-//   1 Frigate      — tight orbit around the player, controlled fire
-//   2 Torpedo Ship — wide slow sweep orbit, heavier shots
-// Movement mode + firing cadence are per-form; everything else (wander,
-// detection, separation, boundaries, aim) is shared.
+//   1 Frigate      — controlled fire
+//   2 Torpedo Ship — heavier shots
+// All forms share ONE movement: FollowSteering pursuit behind the player.
+// Individual identity lives in each form's projectile, fire cadence, and
+// visuals; everything else (wander, detection, separation, boundaries,
+// aim) is shared.
 // ----------------------------------------------------------------------------
-constexpr float ENEMY1_ORBIT_SWEEP_PERIOD = 5.0f; // s between sweep direction flips
 
 class Enemy
 {
@@ -98,10 +110,9 @@ private:
     EnemyShipVisual m_visual; // hull + engine sprites for the variant
     FollowSteering m_follow;  // shared follow-behind movement state
     int     m_visualVariant;  // active skin-table index (destruction FX lookup)
-    float   m_orbitDir;       // orbit/sweep direction (+1 / -1)
-    float   m_sweepTimer;     // counts down to the next sweep flip (Torpedo)
-    bool    m_easyMode;       // Wave-1 pacing: slow, no predictive aim
+    int     m_waveLevel;      // 0 = normal, 1 = Wave-1 easy, 2 = Wave-2 tuned
     float   m_hitFlashTimer;  // seconds of white flash remaining after a hit
+    Color   m_hitFlashColor;  // flash target tint — white for every enemy
 
     // Loads the hull/engine textures for a skin-table variant index.
     void LoadVisuals(int variant);
@@ -112,13 +123,6 @@ private:
     // Computes this shot's aim point: player's current position or a
     // velocity-based predicted position, per the cycle pattern above.
     Vector2 ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) const;
-
-    // Orbit/sweep movement for the Frigate and Torpedo Ship forms: holds a
-    // ring at orbitRadius around the player while advancing the orbit
-    // direction. sweepFlip enables the periodic direction reversal
-    // (Torpedo Ship only — the Frigate holds one direction).
-    Vector2 OrbitVelocity(float dt, Vector2 playerPos, float orbitRadius,
-                          float orbitSpeedRadS, float maxSpeed, bool sweepFlip);
 
 public:
     // followLane: lateral offset (px) of this enemy's follow slot behind the
@@ -145,9 +149,13 @@ public:
     void Destroy();
     bool IsDestroyed() const;
 
-    // Hit feedback: arms the brief purple sprite flash — Game calls this on
+    // Hit feedback: arms the brief sprite flash — Game calls this on
     // each non-lethal player-projectile hit (visual only, ignored when dead).
     void NotifyHit();
+
+    // Switches the hit flash to white (Wave-2 feedback). Persists across
+    // respawns; the flash tint defaults to white.
+    void UseWhiteHitFlash();
 
     // Reposition for (re)spawning inside the camera view
     void ResetTo(Vector2 spawnPos);
@@ -161,8 +169,9 @@ public:
     // Switches the rendered hull/engine variant (visual only).
     void SetVisualVariant(int variant);
 
-    // Configures introductory-wave pacing: slower movement, longer fire
-    // interval, and current-position aim only (no predictive lead). Set
-    // once by Game for wave enemies; persists across respawns.
-    void SetWaveBehavior(bool easy);
+    // Configures wave pacing: 0 = normal, 1 = Wave-1 easy (slower
+    // movement, longer fire interval, current-position aim only),
+    // 2 = Wave-2 tuned (slightly slower, longer fire interval).
+    // Set once by Game for wave enemies; persists across respawns.
+    void SetWaveBehavior(int waveLevel);
 };

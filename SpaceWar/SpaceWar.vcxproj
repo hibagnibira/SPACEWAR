@@ -91,6 +91,7 @@
     <ClCompile Include="src\GameFX.cpp" />
     <ClCompile Include="src\Bullet.cpp" />
     <ClCompile Include="src\HealingStone.cpp" />
+    <ClCompile Include="src\Wave4Stone.cpp" />
     <ClCompile Include="src\Enemy.cpp" />
     <ClCompile Include="src\EnemyInterceptor.cpp" />
     <ClCompile Include="src\EnemyProjectile.cpp" />
@@ -104,12 +105,14 @@
     <ClCompile Include="src\Boss.cpp" />
     <ClCompile Include="src\AssetManager.cpp" />
     <ClCompile Include="src\SpaceBackground.cpp" />
+    <ClCompile Include="src\UnlockProgress.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Game.h" />
     <ClInclude Include="src\Player.h" />
     <ClInclude Include="src\Bullet.h" />
     <ClInclude Include="src\HealingStone.h" />
+    <ClInclude Include="src\Wave4Stone.h" />
     <ClInclude Include="src\Enemy.h" />
     <ClInclude Include="src\EnemyInterceptor.h" />
     <ClInclude Include="src\EnemyProjectile.h" />
@@ -123,6 +126,7 @@
     <ClInclude Include="src\Boss.h" />
     <ClInclude Include="src\AssetManager.h" />
     <ClInclude Include="src\SpaceBackground.h" />
+    <ClInclude Include="src\UnlockProgress.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

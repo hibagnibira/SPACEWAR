@@ -2,6 +2,7 @@
 // Purpose: Implements the methods declared in EnemyInterceptor.h.
 
 #include "EnemyInterceptor.h"
+#include "Enemy.h" // shared wave-pacing constants (W4_ROSTER_SPEED_MULT)
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -18,17 +19,9 @@ EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size, float followLan
     , m_facing{ 1.0f, 0.0f }
     , m_followLane(followLane)
     , m_visualVariant(0)
-    , m_passTarget(spawnPos)
-    , m_passValid(false)
-    , m_passDone(false)
-    , m_passTimer(0.0f)
-    , m_passSide(1.0f)
-    , m_strafeTimer(ENEMY2_STRAFE_PERIOD)
-    , m_strafeSign(1.0f)
-    , m_easyMode(false)
-    , m_swayTimer(0.0f)
-    , m_swayApplied(0.0f)
+    , m_waveLevel(0)
     , m_hitFlashTimer(0.0f)
+    , m_hitFlashColor(ENEMY_HIT_FLASH_TINT)
 {
     LoadVisuals(variant);
 }
@@ -56,7 +49,7 @@ namespace
 
     // ----------------------------------------------------------------------------
     // Type 2 form tuning, indexed by the same variant as ENEMY2_SKINS.
-    //   moveMode: 0 = follow-behind (Torpedo Ship — unchanged),
+    //   moveMode: 0 = self-directed zigzag (Torpedo Ship),
     //             1 = flank passes (Frigate), 2 = strafe follow (Fighter).
     // ----------------------------------------------------------------------------
     struct InterceptorFormTuning
@@ -66,7 +59,7 @@ namespace
     };
 
     const InterceptorFormTuning INTERCEPTOR_FORM_TUNING[] = {
-        // Torpedo Ship — existing behaviour: follow-behind, rapid single shots
+        // Torpedo Ship — self-directed zigzag legs, rapid single shots
         { ENEMY2_FIRE_INTERVAL,       0 },
         // Frigate — flank passes; Game fires the burst once per pass
         { ENEMY2_FRIGATE_FIRE_INTERVAL, 1 },
@@ -100,9 +93,9 @@ void EnemyInterceptor::SetVisualVariant(int variant)
     LoadVisuals(variant);
 }
 
-void EnemyInterceptor::SetWaveBehavior(bool easy)
+void EnemyInterceptor::SetWaveBehavior(int waveLevel)
 {
-    m_easyMode = easy;
+    m_waveLevel = waveLevel;
 }
 
 // ----------------------------------------------------------------------------
@@ -121,36 +114,11 @@ void EnemyInterceptor::PickNewDestination(float minX, float minY, float maxX, fl
 }
 
 // ----------------------------------------------------------------------------
-// PickFlankPass (Frigate form)
-// Flank waypoint beyond the player on the far side, offset laterally to the
-// alternating flank — the ship approaches from an angle, passes across the
-// battlefield, then repositions on the opposite side for the next pass.
-// ----------------------------------------------------------------------------
-void EnemyInterceptor::PickFlankPass(Vector2 playerPos)
-{
-    float ex = position.x - playerPos.x;
-    float ey = position.y - playerPos.y;
-    const float el = std::hypot(ex, ey);
-    if (el > 1.0f) { ex /= el; ey /= el; }
-    else { ex = 1.0f; ey = 0.0f; }
-
-    // Perpendicular to the enemy->player axis, on the current flank side.
-    const float px = -ey * m_passSide;
-    const float py =  ex * m_passSide;
-
-    m_passTarget = {
-        playerPos.x - ex * ENEMY2_PASS_BEYOND + px * ENEMY2_FLANK_OFFSET,
-        playerPos.y - ey * ENEMY2_PASS_BEYOND + py * ENEMY2_FLANK_OFFSET
-    };
-    m_passSide = -m_passSide; // next pass uses the opposite flank
-    m_passValid = true;
-    m_passTimer = ENEMY2_PASS_TIMEOUT;
-}
-
-// ----------------------------------------------------------------------------
 // Update
-// Detection/wander/death rules mirror Enemy Type 1. While chasing, the
-// target is an intercept point ahead of the player's facing direction.
+// Detection/wander/death rules mirror Enemy Type 1. While chasing, each
+// form moves by its own pattern — the Torpedo Ship on self-directed
+// zigzag legs; Frigate and Fighter still steer relative to the player.
+// Projectile aiming is unaffected: shots still track the player.
 // ----------------------------------------------------------------------------
 void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
                               Vector2 playerVelocity,
@@ -191,11 +159,9 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
 
     // --- Firing cooldown: only while chasing a live player. Game reads
     // m_shotRequested (friendship) and spawns the actual projectile.
-    // The Frigate (moveMode 1) only fires its burst after a flank pass
-    // completes — m_passDone gates the trigger until then. ---
+    // All forms fire on their own cadence — movement no longer gates fire.
     const InterceptorFormTuning& tune = InterceptorFormTuningFor(m_visualVariant);
-    const bool mayFire = (tune.moveMode != 1) || m_passDone;
-    if (m_isChasing && !playerDead && mayFire)
+    if (m_isChasing && !playerDead)
     {
         m_fireTimer -= dt;
         if (m_fireTimer <= 0.0f)
@@ -205,10 +171,10 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             if (std::hypot(fdx, fdy) > 1.0f)
             {
                 m_shotRequested = true;
-                m_passDone = false; // burst consumed — wait for the next pass
             }
             m_fireTimer = tune.fireInterval *
-                          (m_easyMode ? WAVE2_EASY_FIRE_MULT : 1.0f);
+                          (m_waveLevel == 1 ? WAVE2_EASY_FIRE_MULT
+                           : m_waveLevel == 2 ? WAVE2_T2_FIRE_MULT : 1.0f);
         }
     }
 
@@ -220,92 +186,19 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     // While wandering (not yet detected, or player dead), the classic
     // random-destination steering below is unchanged.
     Vector2 velocity{ 0.0f, 0.0f };
+    // ALL Type 2 forms share ONE movement while chasing: FollowSteering
+    // pursuit — a smooth follow-behind trail anchored to the player's
+    // motion. Individual identity lives in each form's projectile, fire
+    // cadence, burst count, and visuals — not in a separate movement
+    // pattern (flank passes, strafing weaves, and patrols are gone).
     if (m_isChasing && !playerDead)
     {
-        if (tune.moveMode == 0)
-        {
-            // Torpedo Ship: follow-behind steering. In Wave-1 easy mode a
-            // slow sine sway is woven on top — the ship drifts gently left
-            // and right of its follow line instead of trailing dead astern.
-            float maxSpeed = playerAccelerating
-                ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
-            if (m_easyMode) maxSpeed *= WAVE2_EASY_SPEED_MULT;
-            // Wave enemies also get a hard ceiling below player pace — the
-            // follow headroom inside Steer would otherwise floor them near
-            // 550+ px/s while the player moves.
-            velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
-                                      playerFacing, m_followLane, maxSpeed,
-                                      worldWidth, worldHeight, radius,
-                                      m_easyMode ? FOLLOW_WAVE_SPEED_CAP
-                                                 : FOLLOW_SPEED_CEILING);
-        }
-        else if (tune.moveMode == 1)
-        {
-            // Frigate (flanker): fly through waypoint passes on alternating
-            // flanks; each completed pass arms the burst shot.
-            if (!m_passValid)
-            {
-                PickFlankPass(playerPos);
-            }
-            m_passTimer -= dt;
-            const float passDist = std::hypot(m_passTarget.x - position.x,
-                                              m_passTarget.y - position.y);
-            if (passDist <= ENEMY2_PASS_ARRIVE || m_passTimer <= 0.0f)
-            {
-                m_passValid = false;
-                m_passDone = true;
-                // Burst should leave soon after the reposition — prime the
-                // cooldown so it doesn't sit at a full interval.
-                if (m_fireTimer > 0.3f) m_fireTimer = 0.3f;
-            }
-            else
-            {
-                float dirX = m_passTarget.x - position.x;
-                float dirY = m_passTarget.y - position.y;
-                const float len = std::hypot(dirX, dirY);
-                if (len > 0.0001f) { dirX /= len; dirY /= len; }
-                const float spd = playerAccelerating
-                    ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_FLANK_SPEED;
-                velocity = { dirX * spd, dirY * spd };
-            }
-        }
-        else
-        {
-            // Fighter (evasive pursuer): follow-behind like the Torpedo Ship
-            // but looser, plus a perpendicular strafe that flips direction
-            // on a fixed period — the ship weaves instead of trailing dead
-            // astern. Aim stays at the player's current position, so shots
-            // remain imperfect leads for future difficulty tuning.
-            const float maxSpeed = playerAccelerating
-                ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
-            velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
-                                      playerFacing, m_followLane, maxSpeed,
-                                      worldWidth, worldHeight, radius);
-
-            m_strafeTimer -= dt;
-            if (m_strafeTimer <= 0.0f)
-            {
-                m_strafeSign = -m_strafeSign;
-                m_strafeTimer = ENEMY2_STRAFE_PERIOD;
-            }
-            // Perpendicular to the enemy->player axis = sideways strafe.
-            float rx = position.x - playerPos.x;
-            float ry = position.y - playerPos.y;
-            const float rl = std::hypot(rx, ry);
-            if (rl > 1.0f)
-            {
-                rx /= rl; ry /= rl;
-                velocity.x += -ry * m_strafeSign * ENEMY2_STRAFE_AMP;
-                velocity.y +=  rx * m_strafeSign * ENEMY2_STRAFE_AMP;
-                const float cap = maxSpeed * 0.95f;
-                const float spd = std::hypot(velocity.x, velocity.y);
-                if (spd > cap)
-                {
-                    velocity.x *= cap / spd;
-                    velocity.y *= cap / spd;
-                }
-            }
-        }
+        float maxSpeed = playerAccelerating
+            ? ENEMY2_SPEED_PLAYER_ACCEL : ENEMY2_SPEED_NORMAL;
+        if (m_waveLevel == 1) maxSpeed *= WAVE2_EASY_SPEED_MULT;
+        velocity = m_follow.Steer(dt, position, playerPos, playerVelocity,
+                                  playerFacing, m_followLane, maxSpeed,
+                                  worldWidth, worldHeight, radius);
         const float spd = std::hypot(velocity.x, velocity.y);
         if (spd > 0.5f)
         {
@@ -324,7 +217,10 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
         float maxX = boundMaxX - ENEMY2_BOUNDARY_MARGIN - radius;
         float maxY = boundMaxY - ENEMY2_BOUNDARY_MARGIN - radius;
 
-        if (playerDead)
+        // Torpedo Ship (moveMode 0) patrols the camera view even while the
+        // player is alive — same view-bounded wander it uses while the
+        // player is dead, so it stays in the fight area.
+        if (playerDead || tune.moveMode == 0)
         {
             const float halfViewW = camera.offset.x / camera.zoom;
             const float halfViewH = camera.offset.y / camera.zoom;
@@ -420,25 +316,22 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     }
 
     // --- Move (frame-rate independent) ---
+    // Wave-2 pacing: scale the FINAL velocity so every movement mode
+    // (follow, flank pass, strafe, wander) slows uniformly without
+    // altering the individual patterns.
+    if (m_waveLevel == 2)
+    {
+        velocity.x *= WAVE2_T2_SPEED_MULT;
+        velocity.y *= WAVE2_T2_SPEED_MULT;
+    }
+    // Wave-4 pacing: same uniform final-velocity scale, slightly gentler.
+    if (m_waveLevel == 6)
+    {
+        velocity.x *= W4_ROSTER_SPEED_MULT;
+        velocity.y *= W4_ROSTER_SPEED_MULT;
+    }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
-
-    // --- Wave-1 sway (Torpedo Ship, easy mode only): a slow horizontal
-    // weave applied as an incremental POSITION offset after steering.
-    // The previous velocity-nudge approach was invisible — the steering
-    // speed cap absorbed the extra velocity, so the ship's path barely
-    // changed. Shifting position directly guarantees a real left/right
-    // oscillation of ENEMY2_SWAY_AMP px around the follow path. Only the
-    // per-frame delta is applied, so the offset never accumulates; it is
-    // skipped while wandering so the roam behaviour stays untouched.
-    if (m_easyMode && m_isChasing && !playerDead)
-    {
-        m_swayTimer += dt;
-        const float sway = std::sin(m_swayTimer * ENEMY2_SWAY_FREQ) *
-                           ENEMY2_SWAY_AMP;
-        position.x += sway - m_swayApplied;
-        m_swayApplied = sway;
-    }
 
     // --- Hard safety clamp inside world bounds ---
     position.x = std::max(-worldWidth + radius, std::min(position.x, worldWidth - radius));
@@ -466,13 +359,13 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
 
 void EnemyInterceptor::Draw() const
 {
-    // Bright purple sprite flash on a non-lethal hit — fades back to the
+    // White sprite flash on a non-lethal hit — fades back to the
     // normal WHITE tint as the timer decays. Applied to every sprite layer
     // (engine, hull, pods) through EnemyShipVisual's tint parameter.
     const bool flashing = m_hitFlashTimer > 0.0f;
-    const Color tint = flashing
-        ? EnemyHitFlashTint(m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION)
-        : WHITE;
+    const float flashFrac = flashing
+        ? m_hitFlashTimer / ENEMY_HIT_FLASH_DURATION : 0.0f;
+    const Color tint = EnemyHitFlashTint(flashFrac, m_hitFlashColor);
 
     if (m_visual.IsReady())
     {
@@ -481,18 +374,21 @@ void EnemyInterceptor::Draw() const
         if (flashing)
         {
             // DrawTexturePro tint only multiplies (darkens) — add a second
-            // additive pass so the sprite genuinely brightens purple.
+            // additive pass so the sprite genuinely brightens. Alpha fades
+            // with the flash fraction so the glow decays smoothly.
+            Color addTint = tint;
+            addTint.a = static_cast<unsigned char>(255.0f * flashFrac);
             BeginBlendMode(BLEND_ADDITIVE);
-            m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE, tint);
+            m_visual.Draw(position, angle, ENEMY2_DRAW_SIZE, addTint);
             EndBlendMode();
         }
         return;
     }
 
     // Fallback: orange circle — distinct from red Type 1 and cyan player —
-    // flashes purple on hit like the sprite path.
+    // flashes the hit color like the sprite path.
     DrawCircleV(position, radius,
-                flashing ? ENEMY_HIT_FLASH_TINT : Color{ 255, 150, 50, 255 });
+                flashing ? m_hitFlashColor : Color{ 255, 150, 50, 255 });
     DrawCircleLinesV(position, radius, Color{ 150, 70, 20, 255 });
 }
 
@@ -534,6 +430,11 @@ void EnemyInterceptor::NotifyHit()
     }
 }
 
+void EnemyInterceptor::UseWhiteHitFlash()
+{
+    m_hitFlashColor = WHITE;
+}
+
 bool EnemyInterceptor::IsDestroyed() const
 {
     return m_destroyed || m_health <= 0.0f;
@@ -545,8 +446,6 @@ void EnemyInterceptor::ResetTo(Vector2 spawnPos)
     // Health and chase state are preserved.
     position = spawnPos;
     m_destination = spawnPos;
-    m_passValid = false;
-    m_passDone = false;
     m_follow.Reset();
 }
 
@@ -566,14 +465,6 @@ void EnemyInterceptor::RespawnAt(Vector2 spawnPos)
         m_health = ENEMY2_MAX_HEALTH;
     }
     m_hitFlashTimer = 0.0f;
-    m_passValid = false;
-    m_passDone = false;
-    m_passTimer = 0.0f;
-    m_passSide = 1.0f;
-    m_strafeTimer = ENEMY2_STRAFE_PERIOD;
-    m_strafeSign = 1.0f;
-    m_swayTimer = 0.0f;   // Wave-1 sway phase restarts on each spawn
-    m_swayApplied = 0.0f; // and the positional offset starts from zero
     m_fireTimer = InterceptorFormTuningFor(m_visualVariant).fireInterval;
     m_follow.Reset();
 }
