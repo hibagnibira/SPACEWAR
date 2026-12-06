@@ -55,10 +55,17 @@ private:
     int   frameCount;
     float frameTimer;
 
+    // Orbit Splash exhaust trail (opt-in per projectile): three shrinking
+    // gradient puffs trailing behind the bolt, flickering on a per-bullet
+    // clock. Drawn before the sprite so the bolt always stays on top.
+    bool  m_flameTrail;
+    float m_trailTimer;
+    float m_trailSeed;
+
 public:
     Bullet(Vector2 spawnPos, Vector2 bulletVelocity,
            const Texture2D* projectileSprite, int projectileFrameCount,
-           float bulletDamage);
+           float bulletDamage, bool flameTrail = false);
 
     void Update(float deltaTime);
     void Draw() const;

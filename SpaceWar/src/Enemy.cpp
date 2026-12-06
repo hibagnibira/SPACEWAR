@@ -376,6 +376,12 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
         velocity.x *= W4_ROSTER_SPEED_MULT;
         velocity.y *= W4_ROSTER_SPEED_MULT;
     }
+    // Wave-5 pacing: same uniform final-velocity scale, slightly faster.
+    if (m_waveLevel == 7)
+    {
+        velocity.x *= W5_ROSTER_SPEED_MULT;
+        velocity.y *= W5_ROSTER_SPEED_MULT;
+    }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
 
@@ -426,7 +432,9 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
     }
 
     const int slot = m_shotCount % ENEMY1_PREDICT_CYCLE;
+    // Wave-5 level 7: every shot predicts — no current-position slots.
     const bool predictive =
+        m_waveLevel == 7 ||
         slot >= (ENEMY1_PREDICT_CYCLE - ENEMY1_PREDICT_IN_CYCLE);
     if (!predictive)
     {
@@ -449,6 +457,17 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
         const float s = ENEMY1_AIM_MAX_LEAD / leadLen;
         lead.x *= s;
         lead.y *= s;
+    }
+
+    // Wave-5 level 7: scale the lead by a deterministic per-shot jittered
+    // factor — strong but imperfect prediction that stays dodgeable.
+    if (m_waveLevel == 7)
+    {
+        const float f = W5_T1_AIM_FACTOR_MIN +
+            W5_T1_AIM_FACTOR_SPAN *
+            static_cast<float>((m_shotCount * 37) % 21) / 20.0f;
+        lead.x *= f;
+        lead.y *= f;
     }
 
     return { playerPos.x + lead.x, playerPos.y + lead.y };

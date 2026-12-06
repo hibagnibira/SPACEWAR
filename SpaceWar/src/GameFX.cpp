@@ -345,6 +345,7 @@ namespace
     {
         Sound shoot;        // enemies/shooting enemy.mp3 — all six shooter forms
         Sound stoneTouch;   // enemies/stone touching.flac — shielded rock contact
+        Sound alarm;        // player/alarm.wav — W5 Bomb Apocalypse warning
 
         EnemyAudioAssets()
         {
@@ -353,11 +354,15 @@ namespace
 
             stoneTouch = LoadFxSound("assets/Sound effects/enemies/stone touching.flac");
             if (stoneTouch.frameCount > 0) SetSoundVolume(stoneTouch, 0.5f);
+
+            alarm = LoadFxSound("assets/Sound effects/player/alarm.wav");
+            if (alarm.frameCount > 0) SetSoundVolume(alarm, 0.60f);
         }
         ~EnemyAudioAssets()
         {
             if (shoot.frameCount > 0) UnloadSound(shoot);
             if (stoneTouch.frameCount > 0) UnloadSound(stoneTouch);
+            if (alarm.frameCount > 0) UnloadSound(alarm);
         }
     };
 
@@ -502,6 +507,21 @@ void Game::PlayStoneTouchSound()
     if (audio.stoneTouch.frameCount > 0)
     {
         PlaySound(audio.stoneTouch);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// PlayApocalypseAlarmSound
+// Wave-5 Bomb Apocalypse warning: the existing alarm.wav asset, played
+// once when the ~1.5s warning phase begins — never per frame, never
+// during any other wave or event.
+// ----------------------------------------------------------------------------
+void Game::PlayApocalypseAlarmSound()
+{
+    const EnemyAudioAssets& audio = GetEnemyAudioAssets();
+    if (audio.alarm.frameCount > 0)
+    {
+        PlaySound(audio.alarm);
     }
 }
 

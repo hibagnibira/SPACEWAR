@@ -258,6 +258,8 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight,
     , m_isShooting(false)
     , m_fireTimer(0.0f)
     , m_shotRequested(false)
+    , m_orbitSplashMode(false)
+    , m_orbitSplashGuard(false)
     , m_health(PLAYER_STARTING_HEALTH)
     , m_isDead(false)
     , m_spawnPosition(startPosition)
@@ -567,9 +569,11 @@ void Player::PlayHealingStoneSounds()
 // ----------------------------------------------------------------------------
 void Player::TakeDamage(float damageAmount)
 {
-    // Dead players and invulnerable players ignore all damage.
-    // Ignored hits do NOT restart the invulnerability timer.
-    if (m_isDead || m_invulnerabilityTimer > 0.0f || damageAmount <= 0.0f)
+    // Dead players, invulnerable players, and Orbit-Splash-protected players
+    // ignore all damage. Ignored hits do NOT restart the invulnerability
+    // timer.
+    if (m_isDead || m_invulnerabilityTimer > 0.0f || m_orbitSplashGuard ||
+        damageAmount <= 0.0f)
     {
         return;
     }
@@ -1031,7 +1035,12 @@ void Player::Update(float dt, const Camera2D& camera)
     }
     else
     {
-        m_rotation = std::atan2(diffY, diffX);
+        // Orbit Splash: the hull spins on its own clock — the mouse still
+        // steers position but no longer drives facing.
+        if (!m_orbitSplashMode)
+        {
+            m_rotation = std::atan2(diffY, diffX);
+        }
 
         // Smooth speed ramp-down inside the slowing radius, capped by m_speedCap
         float currentSpeed = m_speedCap;
@@ -1064,6 +1073,14 @@ void Player::Update(float dt, const Camera2D& camera)
     {
         m_position.x += m_velocity.x * dt;
         m_position.y += m_velocity.y * dt;
+    }
+
+    // Orbit Splash spin: continuous rapid rotation for the ability's whole
+    // duration, independent of mouse direction. Unbounded growth is safe —
+    // all consumers use cos/sin.
+    if (m_orbitSplashMode)
+    {
+        m_rotation += ORBIT_SPLASH_SPIN_SPEED * dt;
     }
 
     // ------------------------------------------------------------------------
@@ -1118,6 +1135,10 @@ void Player::Update(float dt, const Camera2D& camera)
     // the press is ignored and the current weapon stays selected.
     // Switching weapons cancels any pending rocket burst so follow-up
     // shots can't fire from the wrong weapon's muzzles.
+    // Orbit Splash locks the selection: the ability forces Weapon 5 for
+    // its whole duration and Game restores the previous weapon on exit.
+    if (!m_orbitSplashMode)
+    {
     if (IsKeyPressed(KEY_THREE))
     {
         m_weapon = WeaponType::AutoCannon;
@@ -1140,6 +1161,7 @@ void Player::Update(float dt, const Camera2D& camera)
         m_burstBarrel = 0;
         m_burstTimer = 0.0f;
     }
+    }
 
     // E key: directional front+side shield. 4s active, then an 8s cooldown
     // that runs independently of the boost energy system. Locked until the
@@ -1153,7 +1175,10 @@ void Player::Update(float dt, const Camera2D& camera)
         PlaySoundSafe(m_dirShieldSound); // E shield activation
     }
 
-    if (m_isShooting)
+    // Orbit Splash suppresses normal toggle fire — the ability emits its
+    // own high-rate shots through Game; timers still reset cleanly so
+    // normal shooting resumes instantly when the mode ends.
+    if (m_isShooting && !m_orbitSplashMode)
     {
         if (m_weapon == WeaponType::None)
         {
@@ -1538,6 +1563,28 @@ void Player::UpdateWeaponAnimation(float dt)
             break;
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// SetOrbitSplashMode
+// Game drives this on Orbit Splash activation/end/death. Entering the mode
+// makes Update spin m_rotation independently of the mouse and suppresses
+// the normal toggle-fire block (the ability fires through its own rhythm);
+// leaving restores every normal behavior on the next Update.
+// ----------------------------------------------------------------------------
+void Player::SetOrbitSplashMode(bool active)
+{
+    m_orbitSplashMode = active;
+}
+
+// ----------------------------------------------------------------------------
+// SetOrbitSplashGuard
+// Game raises this for Orbit Splash's full duration and clears it on every
+// exit path; while set, TakeDamage rejects all damage sources outright.
+// ----------------------------------------------------------------------------
+void Player::SetOrbitSplashGuard(bool active)
+{
+    m_orbitSplashGuard = active;
 }
 
 // ----------------------------------------------------------------------------

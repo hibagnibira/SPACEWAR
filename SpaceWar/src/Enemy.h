@@ -71,6 +71,18 @@ constexpr float WAVE2_T1_FIRE_MULT  = 1.3f;  // fire interval multiplier
 // movement patterns are unchanged — only final velocity scales.
 constexpr float W4_ROSTER_SPEED_MULT = 0.9f; // movement speed multiplier
 
+// Wave-5 pacing: roster Type 1/2 enemies move slightly FASTER than the
+// Wave-4 profile (wave level 7) — noticeable but modest. Fire cadence,
+// health, damage, projectile stats, and movement patterns are all
+// unchanged; only the final velocity scale and the aim prediction differ.
+constexpr float W5_ROSTER_SPEED_MULT = 0.95f; // movement speed multiplier
+
+// Wave-5 Type 1 aim: EVERY shot predicts the player's future position,
+// but the lead is scaled by a deterministic per-shot jittered factor so
+// the prediction is strong yet imperfect — a skilled player can dodge.
+constexpr float W5_T1_AIM_FACTOR_MIN  = 0.70f;
+constexpr float W5_T1_AIM_FACTOR_SPAN = 0.15f; // effective 0.70..0.85
+
 // Predictive aim: lead the player by projectile travel time, capped so
 // long-range shots cannot over-anticipate. Stationary players produce
 // ~zero lead automatically (velocity ~ 0).

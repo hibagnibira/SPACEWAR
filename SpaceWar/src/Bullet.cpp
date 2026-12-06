@@ -9,7 +9,7 @@
 
 Bullet::Bullet(Vector2 spawnPos, Vector2 bulletVelocity,
                const Texture2D* projectileSprite, int projectileFrameCount,
-               float bulletDamage)
+               float bulletDamage, bool flameTrail)
     : position(spawnPos)
     , velocity(bulletVelocity)
     , speed(std::hypot(bulletVelocity.x, bulletVelocity.y))
@@ -21,6 +21,9 @@ Bullet::Bullet(Vector2 spawnPos, Vector2 bulletVelocity,
     , frame(0)
     , frameCount(projectileFrameCount > 0 ? projectileFrameCount : 1)
     , frameTimer(0.0f)
+    , m_flameTrail(flameTrail)
+    , m_trailTimer(0.0f)
+    , m_trailSeed(static_cast<float>(GetRandomValue(0, 628)) / 100.0f)
 {
 }
 
@@ -40,10 +43,41 @@ void Bullet::Update(float deltaTime)
         frameTimer -= frameTime;
         frame = (frame + 1) % frameCount;
     }
+
+    // Orbit Splash trail clock (only trails pay the cost)
+    if (m_flameTrail)
+    {
+        m_trailTimer += deltaTime;
+    }
 }
 
 void Bullet::Draw() const
 {
+    // Orbit Splash exhaust: three shrinking gradient puffs trailing
+    // behind the bolt along its velocity axis, flickering on the
+    // per-bullet clock so the flames never pulse in sync. Drawn first so
+    // the projectile sprite always renders on top of its own trail.
+    if (m_flameTrail && speed > 0.0001f)
+    {
+        const float invSpeed = 1.0f / speed;
+        const float backX = -velocity.x * invSpeed;
+        const float backY = -velocity.y * invSpeed;
+        const float flick = 0.7f + 0.3f *
+            std::sin(m_trailTimer * 34.0f + m_trailSeed);
+        for (int i = 0; i < 3; ++i)
+        {
+            const float dist = 9.0f + i * 8.0f;
+            const float radius = (6.5f - i * 1.7f) * flick;
+            const Color hot = (i == 0)
+                ? Color{ 255, 205, 95, 200 }
+                : (i == 1 ? Color{ 255, 140, 45, 140 }
+                          : Color{ 215, 75, 20, 95 });
+            DrawCircleGradient(
+                { position.x + backX * dist, position.y + backY * dist },
+                radius, hot, Color{ 0, 0, 0, 0 });
+        }
+    }
+
     if (sprite == nullptr)
     {
         DrawCircleV(position, BULLET_RADIUS, Color{ 255, 220, 80, 255 });

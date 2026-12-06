@@ -61,6 +61,8 @@ private:
     float   m_lifetimeRemaining;
     Phase   m_phase;
     float   m_phaseTimer;
+    float   m_chargeDuration; // per-bomb charge/fuse length (default BOMB_CHARGE_DURATION)
+    float   m_sizeScale;      // visual + blast scale (1.0 = standard bomb)
     float   m_burstProgress; // 0..1 within the burst phase (draw only)
     bool    m_detonated;
     bool    m_finished;
@@ -79,9 +81,12 @@ private:
 public:
     // airTime > 0 caps the flight: if the bomb is still travelling when
     // its air time runs out, the detonation sequence starts at its current
-    // position (Wave-3 bombs use a 2s fuse).
+    // position (Wave-3 bombs use a 2s fuse). chargeDuration overrides the
+    // charge-phase length — the Wave-5 Bomb Apocalypse uses it to stagger
+    // fuses; every existing caller keeps the default.
     Bomb(Vector2 spawnPos, Vector2 targetPos, float speed = BOMB_SPEED,
-         float airTime = -1.0f);
+         float airTime = -1.0f, float chargeDuration = BOMB_CHARGE_DURATION,
+         float sizeScale = 1.0f);
 
     void Update(float dt);
     void Draw() const;
@@ -96,6 +101,10 @@ public:
 
     // True if worldPos lies inside (or on) the explosion radius.
     bool IsInsideBlast(Vector2 worldPos) const;
+
+    // The bomb's effective blast radius in world units — Game uses it to
+    // size the explosion visuals to match the scaled damage area.
+    float BlastRadius() const;
 
     // True if worldPos lies within radius of the bomb's CURRENT position
     // (any phase) — used by the Wave-4 Energy Wave clearance.

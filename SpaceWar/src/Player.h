@@ -53,6 +53,10 @@ enum class PlayerShieldKind { None, Stone, Directional, Boost };
 // ~4 shots per second — medium frequency, tune after testing.
 constexpr float FIRE_INTERVAL = 0.25f;
 
+// Orbit Splash: hull spin rate while the ability is active (~3.2 rev/s —
+// deliberately far faster than any normal aiming rotation).
+constexpr float ORBIT_SPLASH_SPIN_SPEED = 20.0f; // radians per second
+
 // ----------------------------------------------------------------------------
 // Health Configuration
 // ----------------------------------------------------------------------------
@@ -105,6 +109,13 @@ private:
     bool  m_isShooting;       // True while continuous fire is toggled on
     float m_fireTimer;        // Countdown to the next automatic shot
     bool  m_shotRequested;    // One-frame flag: Game spawns a bullet when set
+    // Orbit Splash mode (Game-driven ultimate): while set, Update skips
+    // mouse-facing rotation, spins m_rotation continuously, suppresses
+    // normal toggle fire, and keeps the existing mouse-position follow.
+    bool  m_orbitSplashMode;
+    // Orbit Splash invulnerability (Game-driven): while set, TakeDamage
+    // ignores every damage source for the ability's full duration.
+    bool  m_orbitSplashGuard;
 
     // Health & Death State
     float m_health;   // Current health, clamped between 0 and PLAYER_MAX_HEALTH
@@ -342,6 +353,13 @@ private:
     // Flags one shot for Game to spawn: sets m_shotRequested, records which
     // muzzle barrel it came from, and restarts the weapon fire animation.
     void RequestShot(int barrelIndex);
+    // Orbit Splash mode switch (Game calls on activation/end/death):
+    // entering spins the hull independently of the mouse and hands all
+    // firing to the ability's own rhythm; leaving restores normal control.
+    void SetOrbitSplashMode(bool active);
+    // Orbit Splash damage immunity: Game raises this for the ability's
+    // duration so TakeDamage rejects every source; cleared on every exit.
+    void SetOrbitSplashGuard(bool active);
     // Fills outPositions with world-space muzzle positions for the selected
     // weapon's ports (1 for most, 6 Rocket = 3 left/right pairs, 2 Zapper).
     // Rocket ports are ordered pair-major: [L1,R1, L2,R2, L3,R3].

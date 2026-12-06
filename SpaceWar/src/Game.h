@@ -151,6 +151,8 @@ private:
     std::vector<char> m_w4DropWasAlive;   // per-slot alive edge tracking
     bool  m_w4T3WasAlive;                 // m_bomber alive edge tracking
     bool  m_w4T3bWasAlive;                // m_bomber2 alive edge tracking
+    std::vector<char> m_w5DropWasAlive;   // per-slot alive edge tracking (W5)
+    bool  m_w5T3WasAlive;                 // m_bomber alive edge tracking (W5)
 
     // Asteroids: environmental hazards drifting through the world.
     // Game owns the collection, spawning, culling, and collision checks;
@@ -446,6 +448,81 @@ private:
     bool  m_w4T3Scored;
     bool  m_w4T3bScored;
 
+    // Wave 5 reuses the same stage shape: ONE Type 3 tactical bomber
+    // (m_bomber at wave level 5, predicted-position targeting) plus a
+    // SIX-mini-wave roster of 8 Type 1 + 8 Type 2 (2-2-2-3-3-4). Wave 5
+    // completes only after all sixteen Type 1/2 genuine kills AND the
+    // bomber's FINAL genuine kill — earlier kills respawn. It is the
+    // terminal wave: Complete halts all gameplay permanently.
+    enum class Wave5Stage { Inactive, Prep, Active, Complete };
+    Wave5Stage m_wave5Stage;
+
+    std::vector<W3EnemySlot> m_w5Roster; // exactly 16 entries
+    int   m_w5MiniWave;       // current mini-wave index (0-5); -1 = not started
+    float m_w5SpawnClock;     // per-mini-wave arrival clock
+    int   m_w5T1Kills;         // genuine Type-1 kills this wave (need 8)
+    int   m_w5T2Kills;         // genuine Type-2 kills this wave (need 8)
+
+    // Wave-5 Type 3 (the single tactical bomber — m_bomber). Early
+    // genuine kills respawn; the final kill — only possible after all
+    // sixteen Type 1/2 are down — sets the defeat flag. Score once.
+    float m_w5T3RespawnTimer;
+    bool  m_w5T3Defeated;
+    bool  m_w5T3Scored;
+
+    // Wave-5 Bomb Apocalypse: the lone tactical bomber occasionally
+    // triggers an arena-wide environmental bomb event — random 10-20s
+    // interval, ~1.5s alarm + red warning, then the whole visible view
+    // fills with staggered-fuse bombs (radial chain detonation). State
+    // machine: idle countdown -> warning -> spawn -> cooldown -> re-arm.
+    float m_w5ApocTimer;      // idle seconds until next event (<=0 disarmed)
+    float m_w5ApocWarnTimer;  // >0: warning phase remaining
+    float m_w5ApocCooldown;   // >0: post-event delay before re-arming
+    float m_w5ApocRedTimer;   // red warning flash remaining (visual only)
+
+    // Reactive pressure: while an event is resolving, a significant
+    // player relocation pulls a fresh bomb cluster in behind them.
+    Vector2 m_w5ApocAnchorPos;    // player position at last evaluation
+    float   m_w5ApocReactiveTimer;// cooldown before the next cluster
+    int     m_w5ApocReactiveCount;// clusters spawned this event (capped)
+
+    // Time Slow (SessionReward::TimeSlow — genuine Wave-4 completion
+    // only): A activates a 5s effect freezing Wave-5 normal enemies and
+    // sharply slowing enemy ordnance; 20s cooldown starts when the
+    // effect ends and pauses while the player is dead. m_orbitSplashActive
+    // is reserved for the future Orbit Splash ability — the two must
+    // never overlap, so activation is rejected while it is set.
+    float   m_timeSlowTimer;      // >0: effect seconds remaining
+    float   m_timeSlowCooldown;   // >0: post-effect cooldown remaining
+    bool    m_orbitSplashActive;  // Orbit Splash in progress (O-ability)
+    // Orbit Splash state: 10s of rapid hull spin + mouse-follow position +
+    // high-rate weapon fire through the normal bullet pipeline. Mutually
+    // exclusive with Time Slow — each rejects activation while the other
+    // runs, with independent cooldowns.
+    float   m_orbitSplashTimer;      // >0: effect seconds remaining
+    float   m_orbitSplashCooldown;   // >0: post-effect cooldown remaining
+    float   m_orbitSplashFireTimer;  // countdown to next spiral shot
+    int     m_orbitSplashShot;       // volley counter (rocket pair cycle)
+    // Weapon-5 handoff: on activation the selected weapon is swapped to
+    // Rocket (when legitimately unlocked) and the previous selection is
+    // restored on every exit path — natural end, death, wave transition.
+    Player::WeaponType m_orbitSplashPrevWeapon;
+    bool    m_orbitSplashWeaponSaved;
+    // Post-process resources (lazy): while Time Slow is active the whole
+    // gameplay scene renders into m_timeSlowTarget and is blitted through
+    // m_timeSlowShader for true desaturation; m_timeSlowZoom is the
+    // smoothed zoom factor folded into the world camera for that pass.
+    RenderTexture2D m_timeSlowTarget; // scene post-process target (lazy)
+    Shader         m_timeSlowShader;  // vignette + grayscale scene shader
+    float          m_timeSlowZoom;    // smoothed zoom factor (Time Slow)
+    float          m_timeSlowGray;    // smoothed grayscale mix (Time Slow)
+    int            m_timeSlowLocGray;      // cached uGrayscale location
+    int            m_timeSlowLocVignette;  // cached uVignette location
+    // True only when Time Slow was granted by GENUINE Wave-4 completion —
+    // gates the unlock notification so the dev-menu testing unlock never
+    // displays it. Session-scoped like the unlock itself.
+    bool           m_timeSlowGenuineUnlock;
+
     // Post-respawn preparation: armed once when the player respawns; while
     // > 0 enemies hold position and cannot attack or deal contact damage.
     float m_respawnPrepTimer;
@@ -569,6 +646,7 @@ private:
     void UpdateWave1(float dt); // Wave stage transitions + sequential spawn
     void UpdateWave3(float dt); // Wave 3 stage + spawn-director transitions
     void UpdateWave4(float dt); // Wave 4 stage + spawn-director transitions
+    void UpdateWave5(float dt); // Wave 5 stage + spawn-director transitions
     void BuildW3Roster();       // random forms/groups for the 10 enemies
     void UpdateW3Spawns(float dt);   // director: due arrivals under the cap
     void UpdateW3Enemies(float dt);  // AI updates + fire for roster slots
@@ -580,6 +658,18 @@ private:
     void UpdateW4Bombers(float dt);// tactical bombers: random A/B targeting
     void UpdateW4Respawns(float dt);// roster respawns + both bomber timers
     void UpdateWave4Stones(float dt);   // stones: spawn/drop/collect/Q-wave
+    void ResolveW5Collisions(); // W5 roster + the single tactical bomber
+    void BuildW5Roster();       // Wave-5 progress reset + shared roster build
+    void UpdateW5Bombers(float dt);// W5 bomber: predicted-position targeting
+    void UpdateW5Respawns(float dt);// roster respawns + bomber timer
+    void UpdateW5Apocalypse(float dt); // W5 bomb-apocalypse state machine
+    void UpdateTimeSlow(float dt);     // Time Slow: activate/tick/cooldown
+    void UpdateOrbitSplash(float dt);  // Orbit Splash: activate/tick/fire
+    void EndOrbitSplash();             // stop effect + restore weapon/mode
+    void EnsureTimeSlowResources();    // lazy alloc of RT + grayscale shader
+    void SpawnApocalypseBombs();       // fill view with staggered-fuse bombs
+    void SpawnReactiveBombs();         // cluster chase-bombs at new position
+    void PlayApocalypseAlarmSound();   // GameFX.cpp — W5 warning alarm
     void TrySpawnArenaStone();          // arena Energy Stone spawn attempt
     void MaybeDropStone(Vector2 pos, Wave4StoneKind kind,
                         float chance);  // death/hit drop roll
@@ -594,10 +684,10 @@ private:
     // independent counters and slots.
     void BuildWaveRoster(std::vector<W3EnemySlot>& roster,
                          int t1Count, int t2Count,
-                         const int miniWaveSizes[4]);
+                         const int* miniWaveSizes, int miniWaveCount);
     void UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
                              int& miniWave, float& spawnClock,
-                             int waveLevel);
+                             int waveLevel, int miniWaveCount);
     void UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster);
     void UpdateRosterRespawns(float dt, std::vector<W3EnemySlot>& roster);
     void ResolveRosterCollisions(std::vector<W3EnemySlot>& roster,
@@ -627,7 +717,7 @@ private:
 
 public:
     Game(int screenWidth = 1280, int screenHeight = 720);
-    ~Game() = default;
+    ~Game();
 
     // Initializes the player, world dimensions, and camera parameters
     void Init();

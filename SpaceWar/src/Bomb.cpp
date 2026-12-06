@@ -134,13 +134,16 @@ namespace
     }
 }
 
-Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed, float airTime)
+Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed, float airTime,
+           float chargeDuration, float sizeScale)
     : m_position(spawnPos)
     , m_target(targetPos)
     , m_speed(speed)
     , m_lifetimeRemaining(BOMB_LIFETIME)
     , m_phase(Phase::Flight)
     , m_phaseTimer(0.0f)
+    , m_chargeDuration(chargeDuration)
+    , m_sizeScale(sizeScale)
     , m_burstProgress(0.0f)
     , m_detonated(false)
     , m_finished(false)
@@ -163,7 +166,7 @@ Bomb::Bomb(Vector2 spawnPos, Vector2 targetPos, float speed, float airTime)
         m_direction = { 0.0f, 0.0f }; // degenerate: already at target
         m_position = m_target;
         m_phase = Phase::Charge;
-        m_phaseTimer = BOMB_CHARGE_DURATION;
+        m_phaseTimer = m_chargeDuration;
     }
 }
 
@@ -197,7 +200,7 @@ void Bomb::Update(float dt)
         {
             m_target = m_position;
             m_phase = Phase::Charge;
-            m_phaseTimer = BOMB_CHARGE_DURATION;
+            m_phaseTimer = m_chargeDuration;
             if (!m_warningSoundPlayed)
             {
                 m_warningSoundPlayed = true;
@@ -223,7 +226,7 @@ void Bomb::Update(float dt)
         {
             m_position = m_target;
             m_phase = Phase::Charge;
-            m_phaseTimer = BOMB_CHARGE_DURATION;
+            m_phaseTimer = m_chargeDuration;
             // Arrival cue: chorus + fairy layer once, as the circle
             // starts growing at the destination.
             if (!m_warningSoundPlayed)
@@ -274,7 +277,7 @@ void Bomb::DrawChargingBomb(float grow) const
     // Missing textures -> minimal fallback so the sequence stays visible.
     if (assets.ring.id == 0)
     {
-        DrawCircleV(m_target, 20.0f + 40.0f * grow, Fade(WHITE, 0.5f));
+        DrawCircleV(m_target, (20.0f + 40.0f * grow) * m_sizeScale, Fade(WHITE, 0.5f));
         return;
     }
 
@@ -282,17 +285,17 @@ void Bomb::DrawChargingBomb(float grow) const
     // and zero rotation — they are stacked sprites of one effect, not
     // independent particles, so nothing is ever offset from the origin.
     // Layer 1: Particle03 — the growing energy circle (foundation).
-    const float ringSize = BOMB_RADIUS * (9.0f + 9.0f * grow);
+    const float ringSize = BOMB_RADIUS * m_sizeScale * (9.0f + 9.0f * grow);
     DrawBombSpriteCentered(assets.ring, m_target, ringSize, ringSize, 0.0f,
         Color{ 255, 255, 255, 235 });
 
     // Layer 2: Particle02 rendered directly above Particle03, same center.
-    const float sparkSize = BOMB_RADIUS * (7.0f + 7.0f * grow);
+    const float sparkSize = BOMB_RADIUS * m_sizeScale * (7.0f + 7.0f * grow);
     DrawBombSpriteCentered(assets.sparkleA, m_target, sparkSize, sparkSize,
         0.0f, Fade(Color{ 255, 245, 210, 255 }, 0.85f));
 
     // Layer 3: Particle04_bokashi_soft over both — soft wash on top.
-    const float glowSize = BOMB_RADIUS * (14.0f + 10.0f * grow);
+    const float glowSize = BOMB_RADIUS * m_sizeScale * (14.0f + 10.0f * grow);
     DrawBombSpriteCentered(assets.glow, m_target, glowSize, glowSize, 0.0f,
         Fade(Color{ 255, 230, 150, 255 }, 0.22f + 0.30f * grow));
 }
@@ -305,7 +308,7 @@ void Bomb::DrawBurst(float progress) const
 
     if (assets.glow.id == 0 || assets.sparkleA.id == 0 || assets.ring.id == 0)
     {
-        const float radius = BOMB_EXPLOSION_RADIUS * (0.25f + 0.75f * progress);
+        const float radius = BOMB_EXPLOSION_RADIUS * m_sizeScale * (0.25f + 0.75f * progress);
         DrawCircleV(m_target, radius, Fade(ORANGE, 0.55f * fade));
         DrawCircleV(m_target, radius * 0.55f, Fade(YELLOW, 0.70f * fade));
         DrawCircleLinesV(m_target, radius, Fade(WHITE, 0.80f * fade));
@@ -317,17 +320,17 @@ void Bomb::DrawBurst(float progress) const
     // together as one unified blast before the Fighter Destruction
     // finale takes over at the identical position.
     // Layer 1: Particle03 — expanding ring.
-    const float ringSize = BOMB_RADIUS * 18.0f * swell;
+    const float ringSize = BOMB_RADIUS * m_sizeScale * 18.0f * swell;
     DrawBombSpriteCentered(assets.ring, m_target, ringSize, ringSize, 0.0f,
         Fade(Color{ 255, 255, 255, 255 }, 0.85f * fade));
 
     // Layer 2: Particle02 directly above, same center.
-    const float sparkSize = BOMB_RADIUS * 14.0f * swell;
+    const float sparkSize = BOMB_RADIUS * m_sizeScale * 14.0f * swell;
     DrawBombSpriteCentered(assets.sparkleA, m_target, sparkSize, sparkSize,
         0.0f, Fade(Color{ 255, 245, 210, 255 }, 0.80f * fade));
 
     // Layer 3: Particle04_bokashi_soft flash on top.
-    const float flashSize = BOMB_EXPLOSION_RADIUS * (1.2f + 3.2f * progress);
+    const float flashSize = BOMB_EXPLOSION_RADIUS * m_sizeScale * (1.2f + 3.2f * progress);
     DrawBombSpriteCentered(assets.glow, m_target, flashSize, flashSize, 0.0f,
         Fade(Color{ 255, 240, 180, 255 }, 0.90f * fade));
 }
@@ -339,13 +342,13 @@ void Bomb::Draw() const
     case Phase::Flight:
         // Stage 1: the travelling projectile is a plain WHITE CIRCLE —
         // no Light Bomb textures on the projectile itself.
-        DrawCircleV(m_position, BOMB_RADIUS, WHITE);
+        DrawCircleV(m_position, BOMB_RADIUS * m_sizeScale, WHITE);
         break;
 
     case Phase::Charge:
     {
         // Stage 2a: Particle03 growing circle at the destination.
-        const float grow = 1.0f - (m_phaseTimer / BOMB_CHARGE_DURATION);
+        const float grow = 1.0f - (m_phaseTimer / m_chargeDuration);
         DrawChargingBomb(std::min(1.0f, grow));
         break;
     }
@@ -373,11 +376,16 @@ bool Bomb::ConsumeDetonation(Vector2& outBlastCenter)
     return detonated;
 }
 
+float Bomb::BlastRadius() const
+{
+    return BOMB_EXPLOSION_RADIUS * m_sizeScale;
+}
+
 bool Bomb::IsInsideBlast(Vector2 worldPos) const
 {
     const float dx = worldPos.x - m_target.x;
     const float dy = worldPos.y - m_target.y;
-    return std::hypot(dx, dy) <= BOMB_EXPLOSION_RADIUS;
+    return std::hypot(dx, dy) <= BOMB_EXPLOSION_RADIUS * m_sizeScale;
 }
 
 bool Bomb::WithinRadius(Vector2 worldPos, float radius) const

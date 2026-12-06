@@ -27,6 +27,8 @@ enum class SessionReward
     AccelerationBar,      // Wave-2 reward
     DamageStones,         // Wave-4 unlock: Damage Booster pickups
     EnergyWave,           // Wave-4 unlock: Energy Stone charge + Q wave
+    TimeSlow,             // Wave-4 genuine-completion unlock: A-ability
+    OrbitSplash,          // Wave-4 genuine-completion unlock: O-ability
     // DirectionalShield, // (future) — migrate the E-shield unlock here
     COUNT
 };

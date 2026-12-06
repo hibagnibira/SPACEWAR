@@ -16,6 +16,8 @@ EnemyInterceptor::EnemyInterceptor(Vector2 spawnPos, float size, float followLan
     , m_destroyed(false)
     , m_fireTimer(ENEMY2_FIRE_INTERVAL)
     , m_shotRequested(false)
+    , m_shotAimPoint{ 0.0f, 0.0f }
+    , m_shotCount(0)
     , m_facing{ 1.0f, 0.0f }
     , m_followLane(followLane)
     , m_visualVariant(0)
@@ -171,6 +173,36 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             if (std::hypot(fdx, fdy) > 1.0f)
             {
                 m_shotRequested = true;
+                // Aim point: Wave-5 level 7 predicts the player's future
+                // position (velocity * capped travel time, jittered lead
+                // factor — strong but imperfect). Every other level keeps
+                // the live player position; Game only reads the point for
+                // level 7 anyway.
+                m_shotAimPoint = playerPos;
+                if (m_waveLevel == 7)
+                {
+                    const float dist = std::hypot(fdx, fdy);
+                    float travelTime = dist / ENEMY2_PROJ_SPEED;
+                    if (travelTime > W5_T2_AIM_MAX_PREDICT_TIME)
+                    {
+                        travelTime = W5_T2_AIM_MAX_PREDICT_TIME;
+                    }
+                    Vector2 lead = { playerVelocity.x * travelTime,
+                                     playerVelocity.y * travelTime };
+                    const float leadLen = std::hypot(lead.x, lead.y);
+                    if (leadLen > W5_T2_AIM_MAX_LEAD)
+                    {
+                        const float s = W5_T2_AIM_MAX_LEAD / leadLen;
+                        lead.x *= s;
+                        lead.y *= s;
+                    }
+                    const float f = W5_T2_AIM_FACTOR_MIN +
+                        W5_T2_AIM_FACTOR_SPAN *
+                        static_cast<float>((m_shotCount * 41) % 21) / 20.0f;
+                    m_shotAimPoint = { playerPos.x + lead.x * f,
+                                       playerPos.y + lead.y * f };
+                }
+                ++m_shotCount;
             }
             m_fireTimer = tune.fireInterval *
                           (m_waveLevel == 1 ? WAVE2_EASY_FIRE_MULT
@@ -330,6 +362,12 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
         velocity.x *= W4_ROSTER_SPEED_MULT;
         velocity.y *= W4_ROSTER_SPEED_MULT;
     }
+    // Wave-5 pacing: same uniform final-velocity scale, slightly faster.
+    if (m_waveLevel == 7)
+    {
+        velocity.x *= W5_ROSTER_SPEED_MULT;
+        velocity.y *= W5_ROSTER_SPEED_MULT;
+    }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
 
@@ -466,6 +504,7 @@ void EnemyInterceptor::RespawnAt(Vector2 spawnPos)
     }
     m_hitFlashTimer = 0.0f;
     m_fireTimer = InterceptorFormTuningFor(m_visualVariant).fireInterval;
+    m_shotCount = 0;       // restart the W5 aim-jitter sequence cleanly
     m_follow.Reset();
 }
 

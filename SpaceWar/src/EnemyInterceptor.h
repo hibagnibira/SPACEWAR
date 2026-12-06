@@ -60,6 +60,15 @@ constexpr float WAVE2_EASY_SPEED_MULT = 0.7f;   // movement speed multiplier
 // slower movement and a longer gap between shots. Scoped per-enemy via
 // SetWaveBehavior; Wave 1 and sandbox are unaffected.
 constexpr float WAVE2_T2_SPEED_MULT = 0.9f;  // movement speed multiplier
+
+// Wave-5 Type 2 aim: every shot predicts the player's future position
+// slightly MORE accurately than Type 1 (higher jittered lead factor).
+// Still imperfect — a skilled player can dodge. The lead uses the same
+// travel-time/cap model as Type 1, scaled per projectile speed.
+constexpr float W5_T2_AIM_FACTOR_MIN  = 0.85f;
+constexpr float W5_T2_AIM_FACTOR_SPAN = 0.10f; // effective 0.85..0.95
+constexpr float W5_T2_AIM_MAX_PREDICT_TIME = 0.6f; // s of travel-time lead
+constexpr float W5_T2_AIM_MAX_LEAD        = 320.0f;// px — hard cap on aim lead
 constexpr float WAVE2_T2_FIRE_MULT  = 1.3f;  // fire interval multiplier
 
 // World-space width/height the hull sprite is drawn at (visual only).
@@ -79,6 +88,8 @@ private:
     bool    m_destroyed;     // set by Destroy() — collision death keeps m_health
     float   m_fireTimer;     // seconds until the next shot is ready
     bool    m_shotRequested; // one-frame flag: Game spawns a projectile when set
+    Vector2 m_shotAimPoint;  // world point the next projectile flies toward
+    int     m_shotCount;     // shots fired — drives the W5 aim jitter
     Vector2 m_facing;        // render-only: last movement direction (unit-ish)
     float   m_followLane;    // lateral slot offset for the follow-behind anchor
     EnemyShipVisual m_visual; // hull + engine sprites for the variant
