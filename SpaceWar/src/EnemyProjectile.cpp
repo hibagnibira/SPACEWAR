@@ -9,7 +9,7 @@
 
 EnemyProjectile::EnemyProjectile(Vector2 spawnPos, Vector2 projVelocity, Color color,
                                  float damage, const ProjectileSkin* skin,
-                                 const ProjectileSkin* impactSkin)
+                                 const ProjectileSkin* impactSkin, bool bossShot)
     : position(spawnPos)
     , velocity(projVelocity)
     , speed(std::hypot(projVelocity.x, projVelocity.y))
@@ -20,6 +20,7 @@ EnemyProjectile::EnemyProjectile(Vector2 spawnPos, Vector2 projVelocity, Color c
     , m_damage(damage)
     , m_skin(skin)
     , m_impactSkin(impactSkin)
+    , m_bossShot(bossShot)
 {
 }
 

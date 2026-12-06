@@ -49,11 +49,13 @@ private:
     float   m_damage;     // health damage this shot deals on a player hit
     const ProjectileSkin* m_skin;        // flight strip (non-owning; null = circle)
     const ProjectileSkin* m_impactSkin;  // hit burst strip (non-owning; may be null)
+    bool   m_bossShot;     // fired by the Final Round boss (hit FX differs)
 
 public:
     EnemyProjectile(Vector2 spawnPos, Vector2 projVelocity, Color color,
                      float damage, const ProjectileSkin* skin = nullptr,
-                     const ProjectileSkin* impactSkin = nullptr);
+                     const ProjectileSkin* impactSkin = nullptr,
+                     bool bossShot = false);
 
     void Update(float dt, float worldWidth, float worldHeight);
     void Draw() const;
@@ -73,4 +75,8 @@ public:
     // World-space point where this shot meets the player's collision
     // circle — used to place the shield impact flash/ripple.
     Vector2 ContactPointOnShip(Vector2 shipCenter, float shipRadius) const;
+
+    // True for Final Round boss projectiles — Game uses it to spawn the
+    // Spark hit effect on player contact.
+    bool IsBossShot() const { return m_bossShot; }
 };

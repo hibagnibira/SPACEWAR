@@ -153,6 +153,7 @@ constexpr float SHAKE_BIG_GUN = 1.2f;  // BigSpaceGun firing — very subtle
 constexpr float SHAKE_ROCKET  = 0.5f;  // each paired rocket burst — near-imperceptible
 constexpr float SHAKE_DEATH   = 4.0f;  // player death explosion — brief, controlled
 constexpr float SHAKE_BOMB    = 2.5f;  // bomb blast reaching the player
+constexpr float SHAKE_BOSS_HIT = 1.4f; // boss projectile lands on player — subtle
 constexpr float SHAKE_MAX     = 5.0f;  // overlap ceiling: events can't stack past this
 constexpr float SHAKE_DECAY   = 6.0f;  // exponential decay rate (~0.35s tail)
 
@@ -216,6 +217,23 @@ constexpr int   ENEMY_SPAWN_MAX_ATTEMPTS = 30;
 // Indexed by Player::WeaponType (AutoCannon, BigSpaceGun, Rocket, Zapper).
 // Rocket/Zapper values are PER PROJECTILE: each rocket/prong carries it.
 constexpr float PLAYER_WEAPON_DAMAGE[4] = { 1.0f, 3.0f, 1.0f, 1.0f };
+
+// ----------------------------------------------------------------------------
+// Final Round boss tuning
+// ----------------------------------------------------------------------------
+// Every weapon hits the boss harder than a normal enemy: the per-weapon
+// bullet damage is multiplied once here, inside the bullet-vs-boss path —
+// the base weapon table and normal-enemy damage are untouched.
+constexpr float BOSS_DAMAGE_MULT     = 4.0f;  // weapon dmg -> boss dmg
+// Boss radial projectiles reuse the shared EnemyProjectile pool and the
+// Pulse skin (m_projSkinFrigate). Fixed damage + contact pacing.
+constexpr float BOSS_PROJ_DAMAGE     = 3.0f;  // boss-only: ~25% of player HP pool
+constexpr float BOSS_PROJ_SPAWN_PAD  = 30.0f; // muzzle offset past hull edge
+constexpr Color  BOSS_PROJ_COLOR     = { 255, 120, 200, 255 }; // magenta pulse
+// Protected-zone contact: small hit, rate-limited so leaning on the boss
+// cannot melt the player — same TakeDamage path as every other source.
+constexpr float BOSS_CONTACT_DAMAGE  = 4.0f;
+constexpr float BOSS_CONTACT_COOLDOWN = 0.9f; // seconds between zone hits
 
 // ----------------------------------------------------------------------------
 // Bomber (Type 3) initial spawn — one instance ANYWHERE in the world.
@@ -488,6 +506,10 @@ Game::Game(int screenWidth, int screenHeight)
     , m_w4T3bWasAlive(false)
     , m_w5T3WasAlive(false)
     , m_wave5Stage(Wave5Stage::Inactive)
+    , m_finalRoundStage(FinalRoundStage::Inactive)
+    , m_finalRoundTimer(0.0f)
+    , m_bossContactCooldown(0.0f)
+    , m_bossShieldWasUp(false)
     , m_w5MiniWave(-1)
     , m_w5SpawnClock(0.0f)
     , m_w5T1Kills(0)
@@ -668,13 +690,14 @@ void Game::Update(float dt)
         return;
     }
 
-    // Wave 5 is the final wave: once it has genuinely completed, the game
-    // stops permanently. No enemy spawning/respawning, mini-wave
-    // progression, attack timers, projectiles, player input, or wave
-    // transitions run — the scene simply holds its last state. Only the
-    // dev menu above can still act, and a wave jump resets wave5Stage,
-    // which resumes normal updates.
-    if (m_wave5Stage == Wave5Stage::Complete)
+    // Wave 5 is the final wave: once it AND the Final Round have
+    // genuinely completed, the game stops permanently. No enemy
+    // spawning/respawning, mini-wave progression, attack timers,
+    // projectiles, player input, or wave transitions run — the scene
+    // simply holds its last state. Only the dev menu above can still
+    // act, and a wave jump resets the stages, which resumes updates.
+    if (m_wave5Stage == Wave5Stage::Complete &&
+        m_finalRoundStage == FinalRoundStage::Complete)
     {
         return;
     }
@@ -697,8 +720,11 @@ void Game::Update(float dt)
 
     // 1. Update player (player reads camera to calculate world-space mouse
     // target). Skipped during the warp — controls are suspended, and every
-    // gameplay variable keeps its last value (nothing is reset).
-    if (m_transportTimer <= 0.0f)
+    // gameplay variable keeps its last value (nothing is reset). Also
+    // suspended during the Final Round death sequence: normal gameplay
+    // pauses while the boss's destruction strip plays.
+    if (m_transportTimer <= 0.0f &&
+        m_finalRoundStage != FinalRoundStage::Defeat)
     {
         m_player.Update(dt, m_camera);
     }
@@ -732,6 +758,9 @@ void Game::Update(float dt)
     // 3a2. Player bullets vs enemies + asteroids (hit -> damage + removal)
     CheckBulletEnemyHits();
 
+    // 3a3. Player bullets vs the Final Round boss (shield-first damage)
+    CheckBulletBossHits();
+
     // 3b. Update healing stones (spawn timer, lifetime, collection)
     UpdateHealingStones(dt);
 
@@ -747,6 +776,9 @@ void Game::Update(float dt)
 
     // 3b4. Asteroid debris FX aging (rock chips + sparks)
     UpdateAsteroidFX(dt);
+
+    // 3b4a. Player-hit spark strips aging (Final Round boss feedback)
+    UpdateHitSparks(dt);
 
     // 3b5. Cosmic gathering motes (black-hole teleport only)
     UpdateCosmicGather(dt);
@@ -1002,6 +1034,9 @@ void Game::Update(float dt)
     // delay to expire. Its own guards still skip dead/warping/suppressed.
     CheckEnemyPlayerContacts();
 
+    // Final Round: boss protected-zone push-out + contact damage/spark.
+    CheckBossPlayerContact();
+
     // 3f1. Bomber mutual destruction: a live Bomber touching another enemy
     // or an asteroid destroys BOTH parties — the same rule the player
     // contact path already applies, extended to non-player contacts.
@@ -1046,6 +1081,10 @@ void Game::Update(float dt)
     // Orbit Splash: same lifecycle — runs after Time Slow so the mutual-
     // exclusion check sees this frame's freshest slow timer.
     UpdateOrbitSplash(dt);
+
+    // Final Round: intro flight -> combat volleys -> death sequence.
+    // Runs every frame; internally no-ops outside its live stages.
+    UpdateFinalRound(dt);
 
     // Continuous game playtime: counts from Wave-1 gameplay start through
     // every wave and mini-wave — wave transitions never reset it and enemy
@@ -1989,6 +2028,28 @@ void Game::Draw()
         }
     }
 
+    // Final Round boss: hull, animated shield bubble (only while the
+    // shield is actually absorbing), and the slow death strip during
+    // the Defeat stage. Drawn after the wave-5 roster so it sits on
+    // top of any residual enemies, before ordnance and the player FX.
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active ||
+        m_finalRoundStage == FinalRoundStage::Defeat)
+    {
+        if (m_finalRoundStage == FinalRoundStage::Defeat)
+        {
+            m_boss.DrawDeath();
+        }
+        else
+        {
+            m_boss.Draw();
+            if (m_boss.ShieldUp())
+            {
+                m_boss.DrawShield();
+            }
+        }
+    }
+
     // Enemy projectiles (world space — animated sprites)
     for (const EnemyProjectile& proj : m_enemyProjectiles)
     {
@@ -2006,6 +2067,9 @@ void Game::Draw()
     {
         bomb.Draw();
     }
+
+    // Player-hit spark bursts (boss ordnance + protected-zone contact)
+    DrawHitSparks();
 
     EndMode2D();
     EndTextureMode();
@@ -2200,10 +2264,13 @@ void Game::Draw()
     }
 
     // Damage Booster + Energy Wave HUD: the stone systems stay live in
-    // Wave 5, so their bars and indicators must too — same widgets, same
-    // screen position, gated on the same stages as UpdateWave4Stones.
+    // Wave 5 and the Final Round, so their bars and indicators must too —
+    // same widgets, same screen position, gated on the same stages as
+    // UpdateWave4Stones.
     if (m_wave4Stage == Wave4Stage::Active ||
-        m_wave5Stage == Wave5Stage::Active)
+        m_wave5Stage == Wave5Stage::Active ||
+        m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active)
     {
         // Energy Wave charge bar: fills one segment per collected stone,
         // glows gold and announces READY at 10/10. The bar never
@@ -2243,6 +2310,17 @@ void Game::Draw()
         DrawText(TextFormat("W5 MW: %d / 6",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
         DrawText(TextFormat("W5 TOT: %d / 16", m_w5T1Kills + m_w5T2Kills),
                  m_screenWidth - 170, 276, 14, LIGHTGRAY);
+    }
+
+    // Final Round HUD: one top-centre HP bar with numeric HP (colour
+    // shifts as health falls) plus the side "xN" hit counter. Visible
+    // for the whole fight including the death sequence.
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active ||
+        m_finalRoundStage == FinalRoundStage::Defeat)
+    {
+        m_boss.DrawHealthBar(m_screenWidth);
+        m_boss.DrawHitCounter(m_screenWidth, m_screenHeight);
     }
 
     // HUD: player health bar (fixed screen position, drawn by Player)
@@ -3691,6 +3769,18 @@ void Game::UpdateEnemyProjectiles(float dt)
 
                 PlayerShieldKind blockedBy = PlayerShieldKind::None;
                 proj.ApplyToPlayer(m_player, &blockedBy); // carries its own damage
+
+                // Boss shots get the Spark hit effect + a subtle shake on
+                // a successful player contact — visual feedback only; the
+                // damage itself already flowed through TakeDamage above.
+                if (proj.IsBossShot() &&
+                    proj.Touches(m_player.m_position, SHIP_COLLISION_RADIUS))
+                {
+                    SpawnHitSpark(proj.ContactPointOnShip(
+                        m_player.m_position, SHIP_COLLISION_RADIUS));
+                    AddCameraShake(SHAKE_BOSS_HIT);
+                }
+
                 if (blockedBy != PlayerShieldKind::None)
                 {
                     // Shield ate the shot: flash + ripple at the contact
@@ -4952,13 +5042,17 @@ void Game::UpdateWave4Stones(float dt)
     {
         m_energyWaveFxTimer -= dt;
     }
-    // Live during Wave 4 AND Wave 5 active play: the session unlocks are
-    // granted once at Wave-4 entry and persist, so stones keep spawning,
-    // dropping, aging, and charging through every later stage. Prep and
+    // Live during Wave 4, Wave 5, AND the Final Round: the session
+    // unlocks persist for the whole run, so stones keep spawning,
+    // dropping, aging, and charging through the boss fight too. Prep and
     // intro holds stay excluded exactly as before, and the inner
     // IsUnlocked gates keep pre-Wave-4 play inert.
-    if (m_wave4Stage != Wave4Stage::Active &&
-        m_wave5Stage != Wave5Stage::Active)
+    const bool stonesLive =
+        m_wave4Stage == Wave4Stage::Active ||
+        m_wave5Stage == Wave5Stage::Active ||
+        m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active;
+    if (!stonesLive)
     {
         return;
     }
@@ -5398,6 +5492,13 @@ void Game::UpdateWave5(float dt)
             // pre-ability weapon, and reset — ready for the next stage.
             EndOrbitSplash();
             m_orbitSplashCooldown = 0.0f;
+
+            // Final Round: Wave 5's genuine completion arms the boss
+            // battle. The sandbox roster is parked and the boss begins
+            // its entrance on the next update.
+            m_finalRoundStage = FinalRoundStage::Intro;
+            m_finalRoundTimer = 0.0f;
+            PrepareFinalRound();
         }
         break;
 
@@ -5434,6 +5535,247 @@ void Game::BuildW5Roster()
     BuildWaveRoster(m_w5Roster, W5_T1_REQUIRED, W5_T2_REQUIRED,
                     kMiniWaveSizes, 6);
     m_w5DropWasAlive.assign(m_w5Roster.size(), 0);
+}
+
+// ----------------------------------------------------------------------------
+// PrepareFinalRound — parks every sandbox combatant and arms the boss.
+// Runs once when Wave 5 genuinely completes (and on dev-menu FINAL BOSS
+// jumps). Nothing from Waves 1-5 may attack during the boss fight.
+// ----------------------------------------------------------------------------
+void Game::PrepareFinalRound()
+{
+    // Park the post-wave sandbox: the six fixed enemies and both tactical
+    // bombers are destroyed and their enable flags cleared.
+    m_enemy1Enabled = m_frigateEnabled = m_torpedoEnabled = false;
+    m_enemy2Enabled = m_enemy2FrigateEnabled = m_enemy2FighterEnabled = false;
+    m_testEnemy.Destroy();       m_frigate.Destroy();       m_torpedoShip.Destroy();
+    m_testEnemy2.Destroy();      m_enemy2Frigate.Destroy(); m_enemy2Fighter.Destroy();
+    m_bomber.Destroy();          m_bomber2.Destroy();
+    m_w5Roster.clear();          // slots are already dead; frees the roster
+    m_w5DropWasAlive.clear();
+
+    // Fresh arena for the boss fight: no ordnance or boss shots in flight.
+    m_enemyProjectiles.clear();
+    m_bombs.clear();
+    m_pendingShots.clear();
+    m_hitSparks.clear();
+
+    // A half-held Q charge belongs to the wave that just ended.
+    m_energyWaveCharging = false;
+    m_energyWaveChargeRadius = 0.0f;
+
+    // Boss entrance above the player's position; it flies in during Intro.
+    m_boss.Init({ m_player.m_position.x, m_player.m_position.y - 380.0f });
+    m_bossContactCooldown = 0.0f;
+
+    // Audio: entrance cue fires once here; shield edge starts armed so
+    // the first depletion/restore transitions are detected cleanly.
+    PlayBossEntranceSound();
+    m_bossShieldWasUp = m_boss.ShieldUp();
+}
+
+// ----------------------------------------------------------------------------
+// UpdateFinalRound — the endgame stage machine. Intro flies the boss in;
+// Active drains its queued volleys into the shared projectile pool; Defeat
+// plays the death strip; Complete is terminal (the Update early-out then
+// freezes the scene exactly like post-Wave-5 used to).
+// ----------------------------------------------------------------------------
+void Game::UpdateFinalRound(float dt)
+{
+    switch (m_finalRoundStage)
+    {
+    case FinalRoundStage::Inactive:
+        break;
+
+    case FinalRoundStage::Intro:
+        m_finalRoundTimer += dt;
+        m_boss.UpdateIntro(dt, m_player.m_position);
+        {
+            const bool shieldUp = m_boss.ShieldUp();
+            if (shieldUp != m_bossShieldWasUp)
+            {
+                m_bossShieldWasUp = shieldUp;
+                PlayBossShieldSound(shieldUp);
+            }
+        }
+        if (m_finalRoundTimer >= Boss::INTRO_DURATION)
+        {
+            m_finalRoundStage = FinalRoundStage::Active;
+        }
+        break;
+
+    case FinalRoundStage::Active:
+        m_boss.UpdateCombat(dt, m_player.m_position);
+
+        // Shield edge detection: bullets can break the shield during the
+        // Intro flight too, so this runs for both live stages — the cue
+        // fires exactly once per transition, never per frame.
+        {
+            const bool shieldUp = m_boss.ShieldUp();
+            if (shieldUp != m_bossShieldWasUp)
+            {
+                m_bossShieldWasUp = shieldUp;
+                PlayBossShieldSound(shieldUp);
+            }
+        }
+
+        // Drain queued attack volleys -> real projectiles in the shared
+        // enemy-projectile pool: Pulse skin, fixed damage, boss-shot flag
+        // so player impacts spawn the Spark effect.
+        Boss::Volley volley;
+        while (m_boss.TryGetVolley(volley))
+        {
+            // Audio: PulseBurst gets the energy+firing signature, Ring
+            // gets the shot+sparkle pair — once per volley, never per
+            // projectile inside it.
+            if (volley.kind == Boss::VolleyKind::PulseBurst)
+            {
+                PlayBossPulseSound();
+            }
+            else
+            {
+                PlayBossRingSound();
+            }
+
+            // Projectiles are evenly distributed across the volley arc:
+            // PulseBurst = a wide fan, Ring = a complete 360-degree circle.
+            // (i + 0.5)/count keeps both patterns gap-free with no duplicate
+            // direction at the wrap point.
+            const float arc = (volley.kind == Boss::VolleyKind::Ring)
+                ? 2.0f * PI : volley.arcRadians;
+            const Vector2 bossPos = m_boss.m_position;
+            const float spawnR = Boss::BOSS_DRAW_SIZE * 0.5f + BOSS_PROJ_SPAWN_PAD;
+            for (int i = 0; i < volley.count; ++i)
+            {
+                const float angle = volley.baseAngle - arc * 0.5f +
+                    arc * (static_cast<float>(i) + 0.5f) /
+                    static_cast<float>(volley.count);
+                const Vector2 dir{ std::cos(angle), std::sin(angle) };
+                const Vector2 spawn{ bossPos.x + dir.x * spawnR,
+                                     bossPos.y + dir.y * spawnR };
+                m_enemyProjectiles.emplace_back(
+                    spawn,
+                    Vector2{ dir.x * volley.speed, dir.y * volley.speed },
+                    BOSS_PROJ_COLOR, BOSS_PROJ_DAMAGE,
+                    &m_projSkinFrigate, nullptr, true);
+            }
+        }
+
+        // Killing blow -> Defeat: attacks stop, every remaining boss
+        // projectile is removed, and the death strip plays out.
+        if (!m_boss.IsAlive())
+        {
+            m_finalRoundStage = FinalRoundStage::Defeat;
+            m_finalRoundTimer = 0.0f;
+            m_enemyProjectiles.clear();
+            PlayBossDeathSound(); // synced with the death strip start
+        }
+        break;
+
+    case FinalRoundStage::Defeat:
+        m_finalRoundTimer += dt;
+        m_boss.UpdateDeath(dt);
+        if (m_finalRoundTimer >= Boss::DEATH_DURATION + 0.5f)
+        {
+            m_finalRoundStage = FinalRoundStage::Complete;
+        }
+        break;
+
+    case FinalRoundStage::Complete:
+        break;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// CheckBulletBossHits — player projectiles vs the boss hull. Runs only
+// while the boss can still be hit (Intro flight + Active combat). Damage
+// goes through Boss::TakeDamage — the shield absorbs first — multiplied
+// by BOSS_DAMAGE_MULT so every weapon hits harder than on normal enemies.
+// ----------------------------------------------------------------------------
+void Game::CheckBulletBossHits()
+{
+    if (m_finalRoundStage != FinalRoundStage::Intro &&
+        m_finalRoundStage != FinalRoundStage::Active)
+    {
+        return;
+    }
+    if (!m_boss.IsAlive())
+    {
+        return;
+    }
+
+    for (Bullet& bullet : m_bullets)
+    {
+        if (bullet.IsExpired())
+        {
+            continue;
+        }
+
+        const Rectangle bounds = bullet.GetBounds();
+        const Vector2 c{ bounds.x + bounds.width * 0.5f,
+                         bounds.y + bounds.height * 0.5f };
+        const float dx = c.x - m_boss.m_position.x;
+        const float dy = c.y - m_boss.m_position.y;
+        const float reach = Boss::BOSS_BODY_RADIUS + BULLET_RADIUS;
+        if (dx * dx + dy * dy < reach * reach)
+        {
+            // Shield absorbs the raw bullet damage; the x4 boss
+            // multiplier applies to hull damage only while vulnerable.
+            m_boss.TakeDamage(bullet.damage,
+                              bullet.damage * BOSS_DAMAGE_MULT);
+            bullet.Destroy();
+            PlayBossHitSound(); // throttled inside — dense fire stays clean
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// CheckBossPlayerContact — protected-zone rule. The push-out runs every
+// live frame so the player can never cross into the zone; actual damage
+// is rate-limited through the normal shield-aware TakeDamage path and
+// fires the Spark effect at the zone boundary on each accepted hit.
+// ----------------------------------------------------------------------------
+void Game::CheckBossPlayerContact()
+{
+    if (m_bossContactCooldown > 0.0f)
+    {
+        m_bossContactCooldown -= GetFrameTime();
+    }
+
+    const bool liveStage =
+        (m_finalRoundStage == FinalRoundStage::Intro ||
+         m_finalRoundStage == FinalRoundStage::Active);
+    if (!liveStage || !m_boss.IsAlive() || m_player.m_isDead ||
+        m_transportTimer > 0.0f || m_enemiesSuppressed ||
+        m_respawnPrepTimer > 0.0f)
+    {
+        return;
+    }
+
+    // Gentle displacement first — always applied while touching, so the
+    // player can never enter the zone but stays free elsewhere.
+    m_boss.ResolvePlayerContact(m_player.m_position, SHIP_COLLISION_RADIUS);
+
+    const float dx = m_player.m_position.x - m_boss.m_position.x;
+    const float dy = m_player.m_position.y - m_boss.m_position.y;
+    const float reach = Boss::BOSS_ZONE_RADIUS + SHIP_COLLISION_RADIUS;
+    if (dx * dx + dy * dy >= reach * reach ||
+        m_bossContactCooldown > 0.0f)
+    {
+        return;
+    }
+
+    // Inside the zone: small contact damage + Spark at the boundary point,
+    // then a cooldown so leaning on the boss cannot chain-hit.
+    m_player.TakeDamage(BOSS_CONTACT_DAMAGE);
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const Vector2 contact = (dist > 0.001f)
+        ? Vector2{ m_boss.m_position.x + dx / dist * Boss::BOSS_ZONE_RADIUS,
+                   m_boss.m_position.y + dy / dist * Boss::BOSS_ZONE_RADIUS }
+        : m_player.m_position;
+    SpawnHitSpark(contact);
+    AddCameraShake(SHAKE_BOSS_HIT);
+    m_bossContactCooldown = BOSS_CONTACT_COOLDOWN;
 }
 
 // ----------------------------------------------------------------------------
@@ -5774,9 +6116,17 @@ void Game::UpdateTimeSlow(float dt)
         }
     }
 
+    // Live-stage check shared by both late-game abilities: Wave 5 Active
+    // or the Final Round's Intro/Active fight (wave5Stage stays Complete
+    // once the boss is armed, so the boss stages must be listed too).
+    const bool lateGameLive =
+        m_wave5Stage == Wave5Stage::Active ||
+        m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active;
+
     if (m_timeSlowTimer <= 0.0f && m_timeSlowCooldown <= 0.0f &&
         m_unlocks.IsUnlocked(SessionReward::TimeSlow) &&
-        m_wave5Stage == Wave5Stage::Active &&
+        lateGameLive &&
         !m_player.m_isDead && m_orbitSplashTimer <= 0.0f &&
         m_respawnPrepTimer <= 0.0f && m_transportTimer <= 0.0f &&
         IsKeyPressed(KEY_A))
@@ -5870,9 +6220,14 @@ void Game::UpdateOrbitSplash(float dt)
         }
     }
 
+    const bool lateGameLive =
+        m_wave5Stage == Wave5Stage::Active ||
+        m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active;
+
     if (m_orbitSplashTimer <= 0.0f && m_orbitSplashCooldown <= 0.0f &&
         m_unlocks.IsUnlocked(SessionReward::OrbitSplash) &&
-        m_wave5Stage == Wave5Stage::Active &&
+        lateGameLive &&
         !m_player.m_isDead && m_timeSlowTimer <= 0.0f &&
         m_respawnPrepTimer <= 0.0f && m_transportTimer <= 0.0f &&
         IsKeyPressed(KEY_O))
@@ -6127,7 +6482,7 @@ void Game::UpdateDevMenu()
         return;
     }
 
-    constexpr int ITEM_COUNT = 6; // WAVE 1..5 + BACK
+    constexpr int ITEM_COUNT = 7; // WAVE 1..5 + FINAL BOSS + BACK
     if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W))
     {
         m_devMenuSelection = (m_devMenuSelection + ITEM_COUNT - 1) % ITEM_COUNT;
@@ -6139,7 +6494,7 @@ void Game::UpdateDevMenu()
 
     if (IsKeyPressed(KEY_ENTER))
     {
-        if (m_devMenuSelection >= 5) // BACK — close, resume untouched
+        if (m_devMenuSelection >= 6) // BACK — close, resume untouched
         {
             m_devMenuOpen = false;
             return;
@@ -6237,6 +6592,10 @@ void Game::DevJumpToWave(int wave)
     m_timeSlowCooldown = 0.0f;
     EndOrbitSplash();
     m_orbitSplashCooldown = 0.0f;
+    // Final Round is wave-5-terminal state: any wave jump leaves it.
+    m_finalRoundStage = FinalRoundStage::Inactive;
+    m_finalRoundTimer = 0.0f;
+    m_bossContactCooldown = 0.0f;
 
     // Stale timers/notices: respawn clocks back to their initial values,
     // reward banners cleared, activation grace restarted, Wave-1 intro
@@ -6304,7 +6663,7 @@ void Game::DevJumpToWave(int wave)
         m_wave4Stage = Wave4Stage::Inactive;
         m_wave5Stage = Wave5Stage::Inactive;
     }
-    else // wave == 5
+    else if (wave == 5)
     {
         // wave4Stage=Complete is assigned directly: Wave 4's rewards were
         // already granted during normal play — the assignment keeps the
@@ -6314,23 +6673,50 @@ void Game::DevJumpToWave(int wave)
         // Testing exception: selecting Wave 5 directly grants the full
         // late-game kit as SESSION unlocks so everything can be exercised
         // without earlier-wave playthroughs — Time Slow, Orbit Splash,
-        // Weapon 5, Damage Booster, and Energy Wave. These set ONLY
-        // in-memory unlock bits: the registry resets every session, no
-        // wave is marked genuinely completed (m_timeSlowGenuineUnlock
-        // stays false, so no unlock notice fires), and no kill/score
-        // state is touched. Genuine sources are unchanged: Wave-2
-        // completion (Weapon 5), Wave-4 entry (DamageStones/EnergyWave),
-        // and Wave-4 Active->Complete (Time Slow/Orbit Splash).
+        // Weapon 5, Damage Booster, Energy Wave, Acceleration, and the
+        // E-key shield (same grant set the Wave-4 entry transition makes).
+        // These set ONLY in-memory unlock bits: the registry resets every
+        // session, no wave is marked genuinely completed
+        // (m_timeSlowGenuineUnlock stays false, so no unlock notice
+        // fires), and no kill/score state is touched. Genuine sources are
+        // unchanged: Wave-1 completion (E shield), Wave-2 completion
+        // (Weapon 5 + Acceleration), Wave-4 entry (DamageStones/
+        // EnergyWave + the same three), Wave-4 Active->Complete (Time
+        // Slow/Orbit Splash).
         m_unlocks.Unlock(SessionReward::TimeSlow);
         m_unlocks.Unlock(SessionReward::OrbitSplash);
         m_unlocks.Unlock(SessionReward::Weapon5);
+        m_unlocks.Unlock(SessionReward::AccelerationBar);
         m_unlocks.Unlock(SessionReward::DamageStones);
         m_unlocks.Unlock(SessionReward::EnergyWave);
+        m_player.UnlockDirectionalShield();
         m_wave1Stage = WaveStage::Complete;
         m_wave2Stage = Wave2Stage::Complete;
         m_wave3Stage = Wave3Stage::Complete;
         m_wave4Stage = Wave4Stage::Complete;
         m_wave5Stage = Wave5Stage::Inactive;
+    }
+    else // wave == 6 — FINAL BOSS testing jump
+    {
+        // Same testing exception as Wave 5: the full late-game kit as
+        // session unlocks, no wave marked genuinely completed —
+        // including Acceleration and the E-key shield so the Final
+        // Round is testable standalone.
+        m_unlocks.Unlock(SessionReward::TimeSlow);
+        m_unlocks.Unlock(SessionReward::OrbitSplash);
+        m_unlocks.Unlock(SessionReward::Weapon5);
+        m_unlocks.Unlock(SessionReward::AccelerationBar);
+        m_unlocks.Unlock(SessionReward::DamageStones);
+        m_unlocks.Unlock(SessionReward::EnergyWave);
+        m_player.UnlockDirectionalShield();
+        m_wave1Stage = WaveStage::Complete;
+        m_wave2Stage = Wave2Stage::Complete;
+        m_wave3Stage = Wave3Stage::Complete;
+        m_wave4Stage = Wave4Stage::Complete;
+        m_wave5Stage = Wave5Stage::Complete;
+        m_finalRoundStage = FinalRoundStage::Intro;
+        m_finalRoundTimer = 0.0f;
+        PrepareFinalRound();
     }
 }
 
@@ -6342,7 +6728,7 @@ void Game::DrawDevMenu() const
     constexpr int FONT_SIZE = 20;
     constexpr int ROW_H = 32;
     constexpr int PANEL_W = 360;
-    constexpr int PANEL_H = 78 + ROW_H * 6 + 34;
+    constexpr int PANEL_H = 78 + ROW_H * 7 + 34;
 
     const int px = (m_screenWidth - PANEL_W) / 2;
     const int py = (m_screenHeight - PANEL_H) / 2;
@@ -6355,8 +6741,9 @@ void Game::DrawDevMenu() const
              px + (PANEL_W - MeasureText(TITLE, 22)) / 2, py + 16, 22, GOLD);
 
     static constexpr const char* ITEMS[] = { "WAVE 1", "WAVE 2", "WAVE 3",
-                                             "WAVE 4", "WAVE 5", "BACK" };
-    for (int i = 0; i < 6; ++i)
+                                             "WAVE 4", "WAVE 5",
+                                             "FINAL BOSS", "BACK" };
+    for (int i = 0; i < 7; ++i)
     {
         const bool sel = (i == m_devMenuSelection);
         const Color col = sel ? YELLOW : LIGHTGRAY;
@@ -6997,6 +7384,30 @@ void Game::UpdateAsteroids(float dt)
     // once per frame (i<j), destroyed rocks are skipped immediately, and
     // the per-frame blast cap prevents chain-reaction meltdowns.
     CollideAsteroidPairs();
+
+    // Final Round: asteroids reaching the boss detonate on contact —
+    // environmental destruction only; the boss takes NO damage from them.
+    if ((m_finalRoundStage == FinalRoundStage::Intro ||
+         m_finalRoundStage == FinalRoundStage::Active) &&
+        m_boss.IsAlive())
+    {
+        for (Asteroid& asteroid : m_asteroids)
+        {
+            if (asteroid.IsDestroyed())
+            {
+                continue;
+            }
+            if (asteroid.Touches(m_boss.m_position, Boss::BOSS_ZONE_RADIUS))
+            {
+                const float reach = asteroid.collisionRadius * 2.0f;
+                SpawnAsteroidExplosion(asteroid.position, reach);
+                SpawnAsteroidBlast(asteroid.position, reach * 0.5f);
+                SpawnAsteroidDebris(asteroid.position, reach * 0.5f);
+                TriggerAsteroidExplosionSound();
+                asteroid.TakeDamage(99999.0f);
+            }
+        }
+    }
 
     // Solid player collision: push-out + slide, then damage through the
     // existing shield-aware TakeDamage path.

@@ -8,6 +8,7 @@
 #include "Game.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 
 // ----------------------------------------------------------------------------
@@ -371,6 +372,96 @@ namespace
         static EnemyAudioAssets assets;
         return assets;
     }
+
+    // ----------------------------------------------------------------------------
+    // Final Round boss audio: layered one-shots built ONLY from samples that
+    // already exist in the project (no new assets). The shared enemy shot
+    // sound is reused through GetEnemyAudioAssets() — it is deliberately
+    // NOT loaded a second time here. Each boss cue is 2-3 quiet layers so
+    // the boss reads heavier than regular enemies without clipping.
+    // ----------------------------------------------------------------------------
+    struct BossAudioAssets
+    {
+        Sound entranceA;    // enemies/black hole open.mp3 — dramatic swell
+        Sound entranceB;    // player/explosion 2.wav — deep impact tail
+        Sound whoosh;       // enemies/bomb throw.wav — low weight under shots
+        Sound pulseEnergy;  // Light Bomb/magic_spell.wav — radial-burst energy
+        Sound pulseFire;    // Light Bomb/magic_chorus.wav — powerful firing layer
+        Sound ringSparkle;  // Light Bomb/fairy_sound.wav — circular pattern shimmer
+        Sound shieldOn;     // player/Healing Shields activation.mp3
+        Sound shieldOnLow;  // player/health_charge.wav — subtle low layer
+        Sound shieldOff;    // player/sheilds ending.wav — shield collapse
+        Sound magicShimmer; // Light Bomb/magic_shimmer.wav — sparkle layer
+        Sound hit;          // player/player damage.wav — only hit sample in project
+        Sound hitLow;       // player/explosion 1.wav — deeper impact layer
+        Sound deathA;       // player/explosion 1.wav
+        Sound deathB;       // player/explosion 2.wav
+        Sound deathC;       // Light Bomb/supernatural_explosion.wav — finale layer
+
+        BossAudioAssets()
+        {
+            entranceA = LoadFxSound("assets/Sound effects/enemies/black hole open.mp3");
+            if (entranceA.frameCount > 0) SetSoundVolume(entranceA, 0.70f);
+            entranceB = LoadFxSound("assets/Sound effects/player/explosion 2.wav");
+            if (entranceB.frameCount > 0) SetSoundVolume(entranceB, 0.50f);
+
+            whoosh = LoadFxSound("assets/Sound effects/enemies/bomb throw.wav");
+            if (whoosh.frameCount > 0) SetSoundVolume(whoosh, 0.30f);
+
+            constexpr const char* BOMB_SND =
+                "assets/Light Bomb/Light Bomb/Sound/";
+            pulseEnergy  = LoadFxSound((std::string(BOMB_SND) + "magic_spell.wav").c_str());
+            if (pulseEnergy.frameCount > 0) SetSoundVolume(pulseEnergy, 0.55f);
+            pulseFire    = LoadFxSound((std::string(BOMB_SND) + "magic_chorus.wav").c_str());
+            if (pulseFire.frameCount > 0) SetSoundVolume(pulseFire, 0.45f);
+            ringSparkle  = LoadFxSound((std::string(BOMB_SND) + "fairy_sound.wav").c_str());
+            if (ringSparkle.frameCount > 0) SetSoundVolume(ringSparkle, 0.40f);
+            magicShimmer = LoadFxSound((std::string(BOMB_SND) + "magic_shimmer.wav").c_str());
+            if (magicShimmer.frameCount > 0) SetSoundVolume(magicShimmer, 0.45f);
+            deathC       = LoadFxSound((std::string(BOMB_SND) + "supernatural_explosion.wav").c_str());
+            if (deathC.frameCount > 0) SetSoundVolume(deathC, 0.75f);
+
+            shieldOn     = LoadFxSound("assets/Sound effects/player/Healing Shields activation.mp3");
+            if (shieldOn.frameCount > 0) SetSoundVolume(shieldOn, 0.65f);
+            shieldOnLow  = LoadFxSound("assets/Sound effects/player/health_charge.wav");
+            if (shieldOnLow.frameCount > 0) SetSoundVolume(shieldOnLow, 0.40f);
+            shieldOff    = LoadFxSound("assets/Sound effects/player/sheilds ending.wav");
+            if (shieldOff.frameCount > 0) SetSoundVolume(shieldOff, 0.75f);
+            hit          = LoadFxSound("assets/Sound effects/player/player damage.wav");
+            if (hit.frameCount > 0) SetSoundVolume(hit, 0.55f);
+            hitLow       = LoadFxSound("assets/Sound effects/player/explosion 1.wav");
+            if (hitLow.frameCount > 0) SetSoundVolume(hitLow, 0.30f);
+            deathA       = LoadFxSound("assets/Sound effects/player/explosion 1.wav");
+            if (deathA.frameCount > 0) SetSoundVolume(deathA, 0.85f);
+            deathB       = LoadFxSound("assets/Sound effects/player/explosion 2.wav");
+            if (deathB.frameCount > 0) SetSoundVolume(deathB, 0.85f);
+        }
+        ~BossAudioAssets()
+        {
+            Sound* all[] = { &entranceA, &entranceB, &whoosh, &pulseEnergy,
+                             &pulseFire, &ringSparkle, &shieldOn, &shieldOnLow,
+                             &shieldOff, &magicShimmer, &hit, &hitLow,
+                             &deathA, &deathB, &deathC };
+            for (Sound* s : all)
+            {
+                if (s->frameCount > 0) UnloadSound(*s);
+            }
+        }
+    };
+
+    const BossAudioAssets& GetBossAudioAssets()
+    {
+        static BossAudioAssets assets;
+        return assets;
+    }
+
+    void PlayBossLayer(const Sound& sfx)
+    {
+        if (sfx.frameCount > 0)
+        {
+            PlaySound(sfx);
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -523,6 +614,97 @@ void Game::PlayApocalypseAlarmSound()
     {
         PlaySound(audio.alarm);
     }
+}
+
+// ----------------------------------------------------------------------------
+// Boss audio — all cues are thin layers over sounds already used by Waves
+// 1-5. Called only on real boss events; nothing here runs during waves.
+// ----------------------------------------------------------------------------
+
+// Boss entrance: dramatic transition swell + a deep impact tail. Fired
+// once when the Final Round is armed (PrepareFinalRound).
+void Game::PlayBossEntranceSound()
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    PlayBossLayer(audio.entranceA);
+    PlayBossLayer(audio.entranceB);
+}
+
+// Shared volley fire cue: the same enemy shot sample every other enemy
+// uses (reused via EnemyAudioAssets — not loaded twice) under a quiet
+// whoosh layer for weight. Called once per volley, never per projectile.
+void Game::PlayBossShotSound()
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    const EnemyAudioAssets& enemy = GetEnemyAudioAssets();
+    PlayBossLayer(enemy.shoot);
+    PlayBossLayer(audio.whoosh);
+}
+
+// PulseBurst volley: energy charge (magic_spell) + powerful firing layer
+// (magic_chorus) over the shared shot — the radial attack's signature.
+void Game::PlayBossPulseSound()
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    PlayBossShotSound();
+    PlayBossLayer(audio.pulseEnergy);
+    PlayBossLayer(audio.pulseFire);
+}
+
+// Ring volley: shared shot + a light sparkle pair so the full-circle
+// pattern reads differently from the PulseBurst fan.
+void Game::PlayBossRingSound()
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    PlayBossShotSound();
+    PlayBossLayer(audio.ringSparkle);
+    PlayBossLayer(audio.magicShimmer); // magic_shimmer — quiet shimmer
+}
+
+// Landed-hit thud: the project's only hit-impact sample under a quiet
+// explosion tail. Rate-limited so dense volleys cannot stack into noise.
+void Game::PlayBossHitSound()
+{
+    static double s_lastHitSound = -1.0;
+    const double now = GetTime();
+    if (now - s_lastHitSound < 0.08) // 80 ms minimum gap between plays
+    {
+        return;
+    }
+    s_lastHitSound = now;
+
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    PlayBossLayer(audio.hit);
+    PlayBossLayer(audio.hitLow);
+}
+
+// Shield edge cue: activation = shield-up chime + low charge; depletion =
+// shield-down collapse + energy discharge sparkle. Distinct by design.
+void Game::PlayBossShieldSound(bool activated)
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    if (activated)
+    {
+        PlayBossLayer(audio.shieldOn);
+        PlayBossLayer(audio.shieldOnLow);
+    }
+    else
+    {
+        PlayBossLayer(audio.shieldOff);
+        PlayBossLayer(audio.magicShimmer);
+    }
+}
+
+// Boss death: three existing explosion samples stacked — the same
+// finale Bomb.cpp uses (supernatural_explosion) plus both player
+// explosion layers. Fired once at the killing blow, in sync with the
+// death strip.
+void Game::PlayBossDeathSound()
+{
+    const BossAudioAssets& audio = GetBossAudioAssets();
+    PlayBossLayer(audio.deathA);
+    PlayBossLayer(audio.deathB);
+    PlayBossLayer(audio.deathC);
 }
 
 // ----------------------------------------------------------------------------
@@ -1038,4 +1220,124 @@ void Game::DrawBlackHoleFlash() const
     const unsigned char a = static_cast<unsigned char>(225.0f * eased);
     DrawRectangle(0, 0, m_screenWidth, m_screenHeight,
                   Color{ 190, 230, 255, a });
+}
+
+// ----------------------------------------------------------------------------
+// Player-hit spark FX (Final Round boss feedback)
+// ----------------------------------------------------------------------------
+// Tiny one-shot strips from the Free Pixel Hit pack: spark-white-48 ships
+// as 12 individual 48x48 frames (not a strip), so each is loaded once
+// process-wide into a small static table — same ownership convention as
+// the explosion/impact assets above.
+namespace
+{
+    constexpr int   SPARK_FRAME_COUNT = 12;
+    constexpr float SPARK_DURATION    = 0.45f; // seconds per spark
+    constexpr float SPARK_FPS         = 26.0f; // strip frames per second
+    constexpr float SPARK_DRAW_SIZE   = 58.0f; // world px, longest side
+
+    struct SparkAssets
+    {
+        Texture2D frames[SPARK_FRAME_COUNT];
+        int       count;
+
+        SparkAssets()
+        {
+            count = 0;
+            for (int i = 0; i < SPARK_FRAME_COUNT; ++i)
+            {
+                char rel[320];
+                std::snprintf(rel, sizeof(rel),
+                    "assets/free-pixel-hits/free-pixel-hits/spark/frames/"
+                    "spark-white-48/spark-white-48_%02d.png", i + 1);
+                frames[i] = LoadFxTexture(rel);
+                if (frames[i].id == 0)
+                {
+                    break;
+                }
+                ++count;
+            }
+        }
+        ~SparkAssets()
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                UnloadTexture(frames[i]);
+            }
+        }
+    };
+
+    const SparkAssets& GetSparkAssets()
+    {
+        static SparkAssets assets;
+        return assets;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// SpawnHitSpark — queue one spark burst at a world position.
+// ----------------------------------------------------------------------------
+void Game::SpawnHitSpark(Vector2 pos)
+{
+    m_hitSparks.push_back({ pos, 0.0f });
+}
+
+// ----------------------------------------------------------------------------
+// UpdateHitSparks — age sparks and drop finished ones.
+// ----------------------------------------------------------------------------
+void Game::UpdateHitSparks(float dt)
+{
+    for (auto it = m_hitSparks.begin(); it != m_hitSparks.end(); )
+    {
+        it->timer += dt;
+        if (it->timer >= SPARK_DURATION)
+        {
+            it = m_hitSparks.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawHitSparks — world-space strip playback, centered on the contact
+// point, fading over the last third of its life.
+// ----------------------------------------------------------------------------
+void Game::DrawHitSparks() const
+{
+    const SparkAssets& assets = GetSparkAssets();
+    if (assets.count <= 0)
+    {
+        return;
+    }
+
+    for (const HitSpark& spark : m_hitSparks)
+    {
+        const int frame = std::min(
+            static_cast<int>(spark.timer * SPARK_FPS), assets.count - 1);
+        const Texture2D& tex = assets.frames[frame];
+
+        // Slight pop-in scale so the burst reads as an impact, not a stamp.
+        const float grow = 0.6f + 0.4f *
+            std::min(spark.timer / 0.08f, 1.0f);
+        const float size = SPARK_DRAW_SIZE * grow;
+        const Rectangle dst{ spark.position.x - size * 0.5f,
+                             spark.position.y - size * 0.5f, size, size };
+        const Rectangle src{ 0.0f, 0.0f,
+                             static_cast<float>(tex.width),
+                             static_cast<float>(tex.height) };
+
+        float fade = 1.0f;
+        const float fadeStart = SPARK_DURATION * 0.66f;
+        if (spark.timer > fadeStart)
+        {
+            fade = 1.0f - (spark.timer - fadeStart) /
+                          (SPARK_DURATION - fadeStart);
+        }
+        DrawTexturePro(tex, src, dst, { 0.0f, 0.0f }, 0.0f,
+                       Color{ 255, 255, 255,
+                              static_cast<unsigned char>(255.0f * fade) });
+    }
 }

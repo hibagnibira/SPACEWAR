@@ -486,6 +486,28 @@ private:
     float   m_w5ApocReactiveTimer;// cooldown before the next cluster
     int     m_w5ApocReactiveCount;// clusters spawned this event (capped)
 
+    // Final Round (post-Wave-5 boss battle): armed the moment Wave 5
+    // genuinely completes. wave5Stage stays Complete for the rest of the
+    // session — this stage machine is what actually runs the endgame.
+    // Inactive until Wave 5 completes; Game::Update only freezes once
+    // BOTH wave5Stage and this stage are Complete.
+    enum class FinalRoundStage { Inactive, Intro, Active, Defeat, Complete };
+    FinalRoundStage m_finalRoundStage;
+    float m_finalRoundTimer;    // intro/death stage clock (seconds)
+    float m_bossContactCooldown; // seconds until the next zone hit can deal damage
+    Boss  m_boss;               // the Final Round boss entity
+    bool  m_bossShieldWasUp;    // shield edge detector for activate/deplete SFX
+
+    // Player-hit spark FX: tiny one-shot strips from the Free Pixel Hit
+    // pack, spawned on boss-projectile player hits and protected-zone
+    // contact. Visual only — damage flows through Player::TakeDamage.
+    struct HitSpark
+    {
+        Vector2 position;
+        float   timer;   // seconds since spawn
+    };
+    std::vector<HitSpark> m_hitSparks;
+
     // Time Slow (SessionReward::TimeSlow — genuine Wave-4 completion
     // only): A activates a 5s effect freezing Wave-5 normal enemies and
     // sharply slowing enemy ordnance; 20s cooldown starts when the
@@ -663,6 +685,13 @@ private:
     void UpdateW5Bombers(float dt);// W5 bomber: predicted-position targeting
     void UpdateW5Respawns(float dt);// roster respawns + bomber timer
     void UpdateW5Apocalypse(float dt); // W5 bomb-apocalypse state machine
+    void UpdateFinalRound(float dt);   // Final Round stage machine + boss
+    void PrepareFinalRound();          // park sandbox enemies, init boss
+    void CheckBulletBossHits();        // player bullets vs boss body
+    void CheckBossPlayerContact();     // protected-zone push + contact dmg
+    void UpdateHitSparks(float dt);    // GameFX.cpp — spark strip aging
+    void DrawHitSparks() const;        // GameFX.cpp — spark strip render
+    void SpawnHitSpark(Vector2 pos);   // GameFX.cpp — queue one spark
     void UpdateTimeSlow(float dt);     // Time Slow: activate/tick/cooldown
     void UpdateOrbitSplash(float dt);  // Orbit Splash: activate/tick/fire
     void EndOrbitSplash();             // stop effect + restore weapon/mode
@@ -670,6 +699,13 @@ private:
     void SpawnApocalypseBombs();       // fill view with staggered-fuse bombs
     void SpawnReactiveBombs();         // cluster chase-bombs at new position
     void PlayApocalypseAlarmSound();   // GameFX.cpp — W5 warning alarm
+    void PlayBossEntranceSound();      // GameFX.cpp — layered boss-entry cue
+    void PlayBossShotSound();          // GameFX.cpp — shared volley fire cue
+    void PlayBossPulseSound();         // GameFX.cpp — PulseBurst volley cue
+    void PlayBossRingSound();          // GameFX.cpp — Ring volley cue
+    void PlayBossHitSound();           // GameFX.cpp — landed-hit thud (throttled)
+    void PlayBossShieldSound(bool activated); // GameFX.cpp — shield edge cue
+    void PlayBossDeathSound();         // GameFX.cpp — layered death explosion
     void TrySpawnArenaStone();          // arena Energy Stone spawn attempt
     void MaybeDropStone(Vector2 pos, Wave4StoneKind kind,
                         float chance);  // death/hit drop roll

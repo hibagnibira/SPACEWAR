@@ -1,0 +1,102 @@
+{
+  "image": "punch-gold-32.png",
+  "effect": "blunt hit: a spiky burst with a hot middle, then speed lines; gold; plays once",
+  "frame_width": 32,
+  "frame_height": 32,
+  "frame_count": 10,
+  "fps": 20,
+  "loop": false,
+  "columns": 10,
+  "rows": 1,
+  "godot": {
+    "hframes": 10,
+    "vframes": 1
+  },
+  "origin": {
+    "x": 16,
+    "y": 16,
+    "means": "the point of impact: put this pixel where the blow lands"
+  },
+  "frames": [
+    {
+      "x": 0,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 32,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 64,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 96,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 128,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 160,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 192,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 224,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 256,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    },
+    {
+      "x": 288,
+      "y": 0,
+      "w": 32,
+      "h": 32,
+      "duration_ms": 50
+    }
+  ],
+  "palette": [
+    "#2a1a10",
+    "#6b3e1a",
+    "#b8742c",
+    "#e8b04a",
+    "#ffe08a",
+    "#fff7d6",
+    "#ffffff"
+  ],
+  "made_with": "Puff, https://cs5475.itch.io/puff"
+}
