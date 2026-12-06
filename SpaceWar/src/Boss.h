@@ -113,7 +113,7 @@ public:
     // Tuning constants (also used by Game for HUD/projection math).
     static constexpr float INTRO_DURATION    = 2.6f;  // entrance flight, s
     static constexpr float FIRST_ATTACK_DELAY = 3.0f; // calm beat after entry
-    static constexpr float MAX_HEALTH        = 1500.0f;
+    static constexpr float MAX_HEALTH        = 2000.0f;
     static constexpr float SHIELD_MAX_POINTS = 100.0f;
     // Vulnerability window after the shield breaks, stepped by remaining
     // HP fraction: >=75% -> 30s, >=50% -> 25s, >=25% -> 20s, below -> 15s.

@@ -98,6 +98,13 @@ void EnemyInterceptor::SetVisualVariant(int variant)
 void EnemyInterceptor::SetWaveBehavior(int waveLevel)
 {
     m_waveLevel = waveLevel;
+    // Final Round mini-waves (levels 8-13): hull scales gently per
+    // mini-wave — same rule as Type 1, fresh spawns only.
+    if (waveLevel >= 8)
+    {
+        m_health = ENEMY2_MAX_HEALTH *
+            (BOSS_T_HEALTH_BASE + BOSS_T_HEALTH_STEP * (waveLevel - 8));
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -179,7 +186,34 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
                 // the live player position; Game only reads the point for
                 // level 7 anyway.
                 m_shotAimPoint = playerPos;
-                if (m_waveLevel == 7)
+                if (m_waveLevel >= 8)
+                {
+                    // Final Round: same lead math, stronger per-mini-wave
+                    // factor (0.78 -> 0.97 + jitter) — near-perfect aim
+                    // by the closing waves.
+                    const float dist = std::hypot(fdx, fdy);
+                    float travelTime = dist / ENEMY2_PROJ_SPEED;
+                    if (travelTime > W5_T2_AIM_MAX_PREDICT_TIME)
+                    {
+                        travelTime = W5_T2_AIM_MAX_PREDICT_TIME;
+                    }
+                    Vector2 lead = { playerVelocity.x * travelTime,
+                                     playerVelocity.y * travelTime };
+                    const float leadLen = std::hypot(lead.x, lead.y);
+                    if (leadLen > W5_T2_AIM_MAX_LEAD)
+                    {
+                        const float s = W5_T2_AIM_MAX_LEAD / leadLen;
+                        lead.x *= s;
+                        lead.y *= s;
+                    }
+                    const float base = std::min(0.97f, BOSS_T_AIM_BASE +
+                        BOSS_T_AIM_STEP * (m_waveLevel - 8));
+                    const float f = base + BOSS_T_AIM_JITTER *
+                        static_cast<float>((m_shotCount * 41) % 21) / 20.0f;
+                    m_shotAimPoint = { playerPos.x + lead.x * f,
+                                       playerPos.y + lead.y * f };
+                }
+                else if (m_waveLevel == 7)
                 {
                     const float dist = std::hypot(fdx, fdy);
                     float travelTime = dist / ENEMY2_PROJ_SPEED;
@@ -206,7 +240,11 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
             }
             m_fireTimer = tune.fireInterval *
                           (m_waveLevel == 1 ? WAVE2_EASY_FIRE_MULT
-                           : m_waveLevel == 2 ? WAVE2_T2_FIRE_MULT : 1.0f);
+                           : m_waveLevel == 2 ? WAVE2_T2_FIRE_MULT
+                           : m_waveLevel >= 8
+                               ? std::max(0.55f, BOSS_T_FIRE_BASE -
+                                          BOSS_T_FIRE_STEP * (m_waveLevel - 8))
+                               : 1.0f);
         }
     }
 
@@ -367,6 +405,14 @@ void EnemyInterceptor::Update(float dt, Vector2 playerPos, Vector2 playerFacing,
     {
         velocity.x *= W5_ROSTER_SPEED_MULT;
         velocity.y *= W5_ROSTER_SPEED_MULT;
+    }
+    // Final Round pacing: base speed (no Wave-5 dampener) scaling
+    // +5% per mini-wave — level 8 already beats the Wave-5 profile.
+    if (m_waveLevel >= 8)
+    {
+        const float m = 1.0f + BOSS_T_SPEED_STEP * (m_waveLevel - 8);
+        velocity.x *= m;
+        velocity.y *= m;
     }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;

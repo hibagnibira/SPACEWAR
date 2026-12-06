@@ -121,6 +121,14 @@ void Enemy::SetVisualVariant(int variant)
 void Enemy::SetWaveBehavior(int waveLevel)
 {
     m_waveLevel = waveLevel;
+    // Final Round mini-waves (levels 8-13): the hull scales gently per
+    // mini-wave. SetWaveBehavior only runs on a fresh spawn, so this
+    // never overwrites accumulated damage on environmental respawns.
+    if (waveLevel >= 8)
+    {
+        m_health = ENEMY_MAX_HEALTH *
+            (BOSS_T_HEALTH_BASE + BOSS_T_HEALTH_STEP * (waveLevel - 8));
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -202,7 +210,11 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
             }
             m_fireTimer = FormTuning(m_visualVariant).fireInterval *
                           (m_waveLevel == 1 ? WAVE_EASY_FIRE_MULT
-                           : m_waveLevel == 2 ? WAVE2_T1_FIRE_MULT : 1.0f);
+                           : m_waveLevel == 2 ? WAVE2_T1_FIRE_MULT
+                           : m_waveLevel >= 8
+                               ? std::max(0.55f, BOSS_T_FIRE_BASE -
+                                          BOSS_T_FIRE_STEP * (m_waveLevel - 8))
+                               : 1.0f);
         }
     }
 
@@ -382,6 +394,14 @@ void Enemy::Update(float dt, Vector2 playerPos, Vector2 playerFacing, Vector2 pl
         velocity.x *= W5_ROSTER_SPEED_MULT;
         velocity.y *= W5_ROSTER_SPEED_MULT;
     }
+    // Final Round pacing: base speed (no Wave-5 dampener) scaling
+    // +5% per mini-wave — level 8 already beats the Wave-5 profile.
+    if (m_waveLevel >= 8)
+    {
+        const float m = 1.0f + BOSS_T_SPEED_STEP * (m_waveLevel - 8);
+        velocity.x *= m;
+        velocity.y *= m;
+    }
     position.x += velocity.x * dt;
     position.y += velocity.y * dt;
 
@@ -432,9 +452,10 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
     }
 
     const int slot = m_shotCount % ENEMY1_PREDICT_CYCLE;
-    // Wave-5 level 7: every shot predicts — no current-position slots.
+    // Wave-5 level 7 and Final Round levels 8-13: every shot predicts —
+    // no current-position slots.
     const bool predictive =
-        m_waveLevel == 7 ||
+        m_waveLevel >= 7 ||
         slot >= (ENEMY1_PREDICT_CYCLE - ENEMY1_PREDICT_IN_CYCLE);
     if (!predictive)
     {
@@ -461,7 +482,18 @@ Vector2 Enemy::ComputeShotAimPoint(Vector2 playerPos, Vector2 playerVelocity) co
 
     // Wave-5 level 7: scale the lead by a deterministic per-shot jittered
     // factor — strong but imperfect prediction that stays dodgeable.
-    if (m_waveLevel == 7)
+    // Final Round levels 8-13: same jittered scheme, but the base factor
+    // climbs per mini-wave toward a near-perfect lead.
+    if (m_waveLevel >= 8)
+    {
+        const float base = std::min(0.97f, BOSS_T_AIM_BASE +
+            BOSS_T_AIM_STEP * (m_waveLevel - 8));
+        const float f = base + BOSS_T_AIM_JITTER *
+            static_cast<float>((m_shotCount * 37) % 21) / 20.0f;
+        lead.x *= f;
+        lead.y *= f;
+    }
+    else if (m_waveLevel == 7)
     {
         const float f = W5_T1_AIM_FACTOR_MIN +
             W5_T1_AIM_FACTOR_SPAN *

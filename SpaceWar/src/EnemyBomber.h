@@ -56,6 +56,7 @@ constexpr float ENEMY3_W3_SEQ_GAP        = 0.45f; // s between sequence bombs
 constexpr int   ENEMY3_W3_SEQ_COUNT      = 3;     // bombs per targeted cycle
 constexpr float ENEMY3_W3_BOMB_AIRTIME   = 2.0f;  // s — fused bomb air time
 constexpr float ENEMY3_W4_ATTACK_INTERVAL = 2.0f; // s — Wave 4 attack cadence
+constexpr float ENEMY3_BOSS_ATTACK_INTERVAL = 0.8f; // s — Final Round cadence
 
 // World-space width/height the hull sprite is drawn at (visual only).
 constexpr float ENEMY3_DRAW_SIZE = 86.0f; // was 72 — ~20% larger for visibility

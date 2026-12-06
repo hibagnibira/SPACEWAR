@@ -83,6 +83,20 @@ constexpr float W5_ROSTER_SPEED_MULT = 0.95f; // movement speed multiplier
 constexpr float W5_T1_AIM_FACTOR_MIN  = 0.70f;
 constexpr float W5_T1_AIM_FACTOR_SPAN = 0.15f; // effective 0.70..0.85
 
+// Final Round mini-wave pacing (wave levels 8-13 = mini-waves 1-6):
+// every axis scales gently per mini-wave — movement speed, fire
+// cadence, aim-prediction strength, and hull durability. Level 8 is the
+// easiest opening; level 13 the hardest closing wave. Shared by both
+// Type 1 and Type 2 (EnemyInterceptor.cpp includes this header).
+constexpr float BOSS_T_SPEED_STEP   = 0.05f; // +5% move speed per mini-wave
+constexpr float BOSS_T_FIRE_BASE    = 0.90f; // fire-interval mult, mini-wave 1
+constexpr float BOSS_T_FIRE_STEP    = 0.06f; // -6% per mini-wave (floor 0.55)
+constexpr float BOSS_T_AIM_BASE     = 0.78f; // prediction factor, mini-wave 1
+constexpr float BOSS_T_AIM_STEP     = 0.04f; // +4% per mini-wave (cap 0.97)
+constexpr float BOSS_T_AIM_JITTER   = 0.04f; // deterministic per-shot spread
+constexpr float BOSS_T_HEALTH_BASE  = 1.15f; // hull multiplier, mini-wave 1
+constexpr float BOSS_T_HEALTH_STEP  = 0.05f; // +5% per mini-wave
+
 // Predictive aim: lead the player by projectile travel time, capped so
 // long-range shots cannot over-anticipate. Stationary players produce
 // ~zero lead automatically (velocity ~ 0).

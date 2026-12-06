@@ -463,6 +463,31 @@ private:
     int   m_w5T1Kills;         // genuine Type-1 kills this wave (need 8)
     int   m_w5T2Kills;         // genuine Type-2 kills this wave (need 8)
 
+    // Final Round mini-waves: six 2-2-3-3-4-4 phases of Type 1/2 (18
+    // total, 9+9 randomly mixed) reusing the shared W3EnemySlot roster
+    // and spawn director. Per-mini-wave difficulty comes from wave
+    // levels 8+miniWave inside the enemy classes; the boss keeps
+    // attacking independently throughout.
+    std::vector<W3EnemySlot> m_bossRoster; // exactly 18 entries
+    int   m_bossMiniWave;     // cleared mini-wave count (0-6); 6 = all down
+    float m_bossSpawnClock;   // per-mini-wave arrival clock
+    int   m_bossT1Kills;      // genuine Type-1 kills this fight (score only)
+    int   m_bossT2Kills;      // genuine Type-2 kills this fight (score only)
+
+    // Final Round Type 3: the single tactical bomber (m_bomber at wave
+    // level 9 — near-continuous predicted-position bombing, Wave-4
+    // movement/bomb speed/damage). Independent lifecycle: any death
+    // while mini-waves remain respawns after BOSS_T3_RESPAWN_DELAY; once
+    // all six mini-waves are cleared the next death is final.
+    float m_bossT3RespawnTimer; // 15s countdown (-1 idle, <=0 = fire now)
+    bool  m_bossT3Defeated;     // final kill registered — never respawns
+    bool  m_bossT3Scored;       // score awarded once
+    bool  m_bossT3WasAlive;     // death-edge tracker for stone drops
+
+    // Damage-Booster death-drop edge tracking for the boss roster —
+    // same convention as m_w4DropWasAlive/m_w5DropWasAlive.
+    std::vector<int> m_bossDropWasAlive;
+
     // Wave-5 Type 3 (the single tactical bomber — m_bomber). Early
     // genuine kills respawn; the final kill — only possible after all
     // sixteen Type 1/2 are down — sets the defeat flag. Score once.
@@ -686,7 +711,10 @@ private:
     void UpdateW5Respawns(float dt);// roster respawns + bomber timer
     void UpdateW5Apocalypse(float dt); // W5 bomb-apocalypse state machine
     void UpdateFinalRound(float dt);   // Final Round stage machine + boss
+    void UpdateBossEnemies(float dt);  // mini-wave director + roster AI/fire
+    void UpdateBossBombers(float dt);  // T3 respawn lifecycle + launches
     void PrepareFinalRound();          // park sandbox enemies, init boss
+    void BuildBossRoster();            // 2-2-3-3-4-4 mixed Type 1/2 roster
     void CheckBulletBossHits();        // player bullets vs boss body
     void CheckBossPlayerContact();     // protected-zone push + contact dmg
     void UpdateHitSparks(float dt);    // GameFX.cpp — spark strip aging
@@ -723,8 +751,11 @@ private:
                          const int* miniWaveSizes, int miniWaveCount);
     void UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
                              int& miniWave, float& spawnClock,
-                             int waveLevel, int miniWaveCount);
-    void UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster);
+                             int waveLevel, int miniWaveCount,
+                             int levelStep = 0,               // per-mini-wave level ramp
+                             const Vector2* viewCenter = nullptr); // spawn anchor override
+    void UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster,
+                             float projDamageScale = 1.0f);
     void UpdateRosterRespawns(float dt, std::vector<W3EnemySlot>& roster);
     void ResolveRosterCollisions(std::vector<W3EnemySlot>& roster,
                                  EnemyBomber* bombers[], int bomberCount);

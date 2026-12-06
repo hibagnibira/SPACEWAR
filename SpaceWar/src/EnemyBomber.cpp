@@ -87,7 +87,8 @@ namespace
     // every 3s; sandbox uses the ranged interval.
     float BomberAttackInterval(int waveLevel)
     {
-        return waveLevel == 5 ? ENEMY3_W4_ATTACK_INTERVAL
+        return waveLevel == 9 ? ENEMY3_BOSS_ATTACK_INTERVAL // Final Round: near-continuous
+             : waveLevel == 5 ? ENEMY3_W4_ATTACK_INTERVAL
              : waveLevel == 4 ? ENEMY3_W3_TARGET_INTERVAL
              : waveLevel == 3 ? ENEMY3_W3_ENV_INTERVAL
              : waveLevel == 2 ? ENEMY3_WAVE2_ATTACK_INTERVAL

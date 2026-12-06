@@ -235,6 +235,20 @@ constexpr Color  BOSS_PROJ_COLOR     = { 255, 120, 200, 255 }; // magenta pulse
 constexpr float BOSS_CONTACT_DAMAGE  = 4.0f;
 constexpr float BOSS_CONTACT_COOLDOWN = 0.9f; // seconds between zone hits
 
+// Final Round mini-waves: six phases of 2-2-3-3-4-4 = 18 mixed Type 1/2
+// enemies (9+9, randomly interleaved by the shared roster builder).
+constexpr int   BOSS_T1_REQUIRED     = 9;
+constexpr int   BOSS_T2_REQUIRED     = 9;
+// Type 3 lifecycle: any death while the fight is live respawns after a
+// flat 15s — the timer is independent of mini-wave transitions. A death
+// after all six mini-waves are cleared AND genuinely killed is final.
+constexpr float BOSS_T3_RESPAWN_DELAY = 15.0f;
+// Mini-wave arrivals materialize on the boss's far side from the player.
+constexpr float BOSS_SPAWN_ANCHOR_PAD  = 160.0f; // past the protected zone
+// Final Round only: Healing Stones restore 5 HP instead of the shared
+// HEALING_AMOUNT (1 HP) used by every earlier wave.
+constexpr float BOSS_HEALING_AMOUNT   = 5.0f;
+
 // ----------------------------------------------------------------------------
 // Bomber (Type 3) initial spawn — one instance ANYWHERE in the world.
 // Unlike Types 1/2 it is NOT restricted to the camera view: it may spawn
@@ -1026,6 +1040,17 @@ void Game::Update(float dt)
             UpdateW5Apocalypse(dt);
         }
 
+        // 3e7. Final Round: the boss mini-wave director + roster AI/fire
+        // and the Type 3 launch/respawn lifecycle — inside the same
+        // suppression/prep gate so safe periods stay safe. The boss
+        // itself is driven separately by UpdateFinalRound.
+        if (m_finalRoundStage == FinalRoundStage::Intro ||
+            m_finalRoundStage == FinalRoundStage::Active)
+        {
+            UpdateBossEnemies(dt);
+            UpdateBossBombers(dt);
+        }
+
     }
 
     // 3f. Accidental enemy-player contact: damage + instant explosion.
@@ -1060,6 +1085,16 @@ void Game::Update(float dt)
     if (m_wave5Stage == Wave5Stage::Active)
     {
         ResolveW5Collisions();
+    }
+
+    // Final Round: same non-player destruction rules for the boss
+    // roster with the Type 3 bomber in the bomber slot. The boss hull
+    // is not a combatant here — enemy/boss contact has no effect.
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active)
+    {
+        EnemyBomber* bombers[] = { &m_bomber };
+        ResolveRosterCollisions(m_bossRoster, bombers, 1);
     }
 
     // 3f2. Wave 1 progression: stage transitions + the sequential spawn.
@@ -1132,7 +1167,8 @@ void Game::Update(float dt)
         // owns m_bomber's tactical respawn the same way.
         if (BomberActive() && m_wave3Stage != Wave3Stage::Active &&
             m_wave4Stage != Wave4Stage::Active &&
-            m_wave5Stage != Wave5Stage::Active)
+            m_wave5Stage != Wave5Stage::Active &&
+            m_finalRoundStage == FinalRoundStage::Inactive)
         {
             UpdateBomberRespawn(dt);
         }
@@ -1156,6 +1192,15 @@ void Game::Update(float dt)
         if (m_wave5Stage == Wave5Stage::Active)
         {
             UpdateW5Respawns(dt);
+        }
+
+        // Final Round respawns: boss roster enemies return after
+        // environmental deaths. The Type 3 lifecycle is owned by
+        // UpdateBossBombers' flat 15s rule instead.
+        if (m_finalRoundStage == FinalRoundStage::Intro ||
+            m_finalRoundStage == FinalRoundStage::Active)
+        {
+            UpdateRosterRespawns(dt, m_bossRoster);
         }
     }
 
@@ -1239,6 +1284,7 @@ void Game::Update(float dt)
         BomberActive() && m_wave3Stage != Wave3Stage::Active &&
         m_wave4Stage != Wave4Stage::Active &&
         m_wave5Stage != Wave5Stage::Active &&
+        m_finalRoundStage == FinalRoundStage::Inactive &&
         !m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
     {
         m_bomber.m_bombRequested = false;
@@ -1747,7 +1793,16 @@ void Game::UpdateHealingStones(float dt)
             // but no trickle heal is added on top of the instant restore.
             // (The gradual pool delivery made stones useless at critical
             // health: +0.1%/s could never outpace the meteor rain.)
-            m_player.Heal(HEALING_AMOUNT);
+            // Final Round: each stone restores 5 HP instead of 1 — the
+            // boss fight is the longest sustained battle, so pickups are
+            // the main recovery tool. Scoped to the live boss stages;
+            // Waves 1-5 keep HEALING_AMOUNT. Heal() still clamps at max,
+            // so overheal is discarded and a single collection can never
+            // stack or double-apply (the stone is erased on pickup).
+            m_player.Heal(
+                (m_finalRoundStage == FinalRoundStage::Intro ||
+                 m_finalRoundStage == FinalRoundStage::Active)
+                    ? BOSS_HEALING_AMOUNT : HEALING_AMOUNT);
             m_player.ActivateStoneShield(0.0f);
             m_player.PlayHealingStoneSounds();
             SpawnStoneCollectEffect(it->position);
@@ -2021,6 +2076,19 @@ void Game::Draw()
     if (m_wave5Stage == Wave5Stage::Active)
     {
         for (const W3EnemySlot& s : m_w5Roster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())      s.t1->Draw();
+            else if (s.t2 && !s.t2->IsDestroyed()) s.t2->Draw();
+        }
+    }
+
+    // Final Round: boss mini-wave roster (m_bomber draws via the
+    // generic BomberActive block above).
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active)
+    {
+        for (const W3EnemySlot& s : m_bossRoster)
         {
             if (s.state != 1) continue;
             if (s.t1 && !s.t1->IsDestroyed())      s.t1->Draw();
@@ -2860,6 +2928,43 @@ void Game::CheckEnemyPlayerContacts()
             }
         }
     }
+
+    // Final Round: boss roster enemies follow the same ram rule
+    // (m_bomber's own ram is covered by the generic BomberActive block).
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active)
+    {
+        for (W3EnemySlot& s : m_bossRoster)
+        {
+            if (s.state != 1) continue;
+            bool touch = false;
+            Vector2 pos{ 0.0f, 0.0f };
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                touch = s.t1->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t1->position;
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                touch = s.t2->Touches(m_player.m_position, SHIP_COLLISION_RADIUS);
+                pos = s.t2->position;
+            }
+            if (!touch) continue;
+            const Vector2 ramDir = { m_player.m_position.x - pos.x,
+                                     m_player.m_position.y - pos.y };
+            if (!m_player.ShieldBlocksThreat(ramDir))
+            {
+                m_player.TakeDamage(ENEMY_CONTACT_DAMAGE);
+            }
+            if (!orbitSplash)
+            {
+                SpawnEnemyExplosion(pos, s.type, s.form,
+                                    s.type == 1 ? ENEMY_DRAW_SIZE : ENEMY2_DRAW_SIZE);
+                TriggerAsteroidExplosionSound();
+                if (s.t1) s.t1->Destroy(); else s.t2->Destroy();
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -3161,6 +3266,31 @@ void Game::CheckBulletEnemyHits()
             }
         }
 
+        // Final Round targets: each live boss-roster enemy (hitKind
+        // 400 + roster index). m_bomber is already covered by the
+        // shared hitKind-3 Type 3 scan above.
+        if (m_finalRoundStage == FinalRoundStage::Intro ||
+            m_finalRoundStage == FinalRoundStage::Active)
+        {
+            for (int i = 0; i < static_cast<int>(m_bossRoster.size()); ++i)
+            {
+                const W3EnemySlot& s = m_bossRoster[i];
+                if (s.state != 1) continue;
+                const bool touch = s.t1 ? (!s.t1->IsDestroyed() &&
+                            s.t1->Touches(bulletCenter, BULLET_RADIUS))
+                          : (!s.t2->IsDestroyed() &&
+                             s.t2->Touches(bulletCenter, BULLET_RADIUS));
+                if (!touch) continue;
+                const float d = s.t1 ? s.t1->DistanceTo(bulletCenter)
+                                     : s.t2->DistanceTo(bulletCenter);
+                if (d < bestDist)
+                {
+                    hitKind = 400 + i;
+                    bestDist = d;
+                }
+            }
+        }
+
         // Asteroids are valid bullet targets too (hitKind 4). The closest
         // asteroid wins the hit, same closest-target rule as the enemies.
         int hitAsteroid = -1;
@@ -3319,7 +3449,9 @@ void Game::CheckBulletEnemyHits()
             // session unlock is guaranteed in genuine play but not on a
             // dev-menu jump, so the roll respects the unlock bit.
             if ((m_wave4Stage == Wave4Stage::Active ||
-                 m_wave5Stage == Wave5Stage::Active) &&
+                 m_wave5Stage == Wave5Stage::Active ||
+                 m_finalRoundStage == FinalRoundStage::Intro ||
+                 m_finalRoundStage == FinalRoundStage::Active) &&
                 m_unlocks.IsUnlocked(SessionReward::DamageStones))
             {
                 MaybeDropStone(m_bomber.position,
@@ -3383,6 +3515,25 @@ void Game::CheckBulletEnemyHits()
                         m_w5T2Kills >= W5_T2_REQUIRED)
                     {
                         m_w5T3Defeated = true;
+                    }
+                    SpawnEnemyExplosion(m_bomber.position, 3,
+                                        m_bomber.m_visualVariant, ENEMY3_DRAW_SIZE);
+                }
+                else if (m_finalRoundStage == FinalRoundStage::Intro ||
+                         m_finalRoundStage == FinalRoundStage::Active)
+                {
+                    // Final Round Type 3: score once; the kill is FINAL
+                    // only once all six mini-waves are genuinely cleared —
+                    // earlier kills respawn through UpdateBossBombers'
+                    // 15s timer, and environmental deaths always return.
+                    if (!m_bossT3Scored)
+                    {
+                        m_score += ENEMY3_KILL_SCORE;
+                        m_bossT3Scored = true;
+                    }
+                    if (m_bossMiniWave >= 6)
+                    {
+                        m_bossT3Defeated = true;
                     }
                     SpawnEnemyExplosion(m_bomber.position, 3,
                                         m_bomber.m_visualVariant, ENEMY3_DRAW_SIZE);
@@ -3488,6 +3639,30 @@ void Game::CheckBulletEnemyHits()
             if (dead)
             {
                 RosterKillCredit(s, m_w5T1Kills, m_w5T2Kills);
+            }
+            else if (s.t1) s.t1->NotifyHit();
+            else           s.t2->NotifyHit();
+        }
+        else if (hitKind >= 400 && hitKind - 400 < static_cast<int>(m_bossRoster.size()))
+        {
+            // Final Round roster enemy — same genuine-kill bookkeeping as
+            // the other roster waves, tracked per-slot.
+            W3EnemySlot& s = m_bossRoster[hitKind - 400];
+            // Damage Booster persists into the Final Round: same per-hit
+            // drop roll as Wave 5, gated on the session unlock.
+            if (m_unlocks.IsUnlocked(SessionReward::DamageStones))
+            {
+                MaybeDropStone(s.t1 ? s.t1->position : s.t2->position,
+                               Wave4StoneKind::DamageBooster,
+                               W4_HIT_DROP_CHANCE);
+            }
+            if (s.t1) s.t1->TakeDamage(bullet.damage);
+            else     s.t2->TakeDamage(bullet.damage);
+            bullet.Destroy();
+            const bool dead = s.t1 ? s.t1->IsDestroyed() : s.t2->IsDestroyed();
+            if (dead)
+            {
+                RosterKillCredit(s, m_bossT1Kills, m_bossT2Kills);
             }
             else if (s.t1) s.t1->NotifyHit();
             else           s.t2->NotifyHit();
@@ -3741,6 +3916,26 @@ void Game::UpdateEnemyRetreat(float dt)
             }
         }
     }
+    // Final Round roster gets the same out-of-view hold (m_bomber is
+    // covered by the generic BomberActive block above).
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active)
+    {
+        for (W3EnemySlot& s : m_bossRoster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t1->position, s.t1->radius,
+                                   s.t1->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+            else if (s.t2 && !s.t2->IsDestroyed())
+            {
+                PushEnemyOutOfView(s.t2->position, s.t2->radius,
+                                   s.t2->m_facing, m_camera, WORLD_EXTENT, dt);
+            }
+        }
+    }
 }
 
 void Game::UpdateEnemyProjectiles(float dt)
@@ -3867,11 +4062,11 @@ void Game::FireInterceptorProjectile(EnemyInterceptor& enemy,
                                      float projSpeed, float damage, Color color,
                                      int burstCount)
 {
-    // Wave-5 level 7 uses the enemy's predicted aim point (computed at
-    // fire time inside Update); every other level keeps aiming at the
-    // player's live position — identical to the pre-W5 behavior.
+    // Wave-5 level 7 and Final Round levels 8-13 use the enemy's
+    // predicted aim point (computed at fire time inside Update); every
+    // other level keeps aiming at the player's live position.
     const Vector2 aimPoint =
-        (enemy.m_waveLevel == 7)
+        (enemy.m_waveLevel >= 7)
             ? enemy.m_shotAimPoint
             : Vector2{ m_player.m_position.x, m_player.m_position.y };
     const float fdx = aimPoint.x - enemy.position.x;
@@ -4606,8 +4801,12 @@ void Game::UpdateW3Spawns(float dt)
 // ----------------------------------------------------------------------------
 void Game::UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
                                int& miniWave, float& spawnClock,
-                               int waveLevel, int miniWaveCount)
+                               int waveLevel, int miniWaveCount,
+                               int levelStep, const Vector2* viewCenter)
 {
+    // Spawn anchor: waves 3-5 pass nullptr and keep the camera view;
+    // the Final Round passes a point behind the boss instead.
+    const Vector2 center = viewCenter ? *viewCenter : m_camera.target;
     spawnClock += dt;
 
     // Advance past every cleared mini-wave (normally just one per frame,
@@ -4667,19 +4866,22 @@ void Game::UpdateSpawnDirector(float dt, std::vector<W3EnemySlot>& roster,
             continue;
         }
         Vector2 pos;
-        if (!TryFindEnemySpawnPos(m_camera.target, live, pos))
+        if (!TryFindEnemySpawnPos(center, live, pos))
         {
             continue; // no valid spot this frame — retry next frame
         }
+        // levelStep ramps the per-mini-wave difficulty profile (Final
+        // Round only — Waves 3-5 pass 0 and keep their fixed level).
+        const int memberLevel = waveLevel + levelStep * s.miniWave;
         if (s.t1)
         {
-            s.t1->SetWaveBehavior(waveLevel); // per-wave pacing profile
+            s.t1->SetWaveBehavior(memberLevel); // per-wave pacing profile
             s.t1->UseWhiteHitFlash();         // (W3: 3, W4: 6)
             s.t1->RespawnAt(pos);
         }
         else
         {
-            s.t2->SetWaveBehavior(waveLevel);
+            s.t2->SetWaveBehavior(memberLevel);
             s.t2->UseWhiteHitFlash();
             s.t2->RespawnAt(pos);
         }
@@ -4706,7 +4908,8 @@ void Game::UpdateW3Enemies(float dt)
 // enemies; projectile visuals/speeds/damage are dispatched per form
 // exactly like Waves 1/2.
 // ----------------------------------------------------------------------------
-void Game::UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster)
+void Game::UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster,
+                               float projDamageScale)
 {
     const Vector2 playerFacing = { std::cos(m_player.m_rotation),
                                    std::sin(m_player.m_rotation) };
@@ -4760,20 +4963,23 @@ void Game::UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster)
                 {
                     FireEnemyProjectile(*s.t1, &m_projSkinFrigate,
                                         &m_impactSkinFrigate, FRIGATE_PROJ_SPEED,
-                                        FRIGATE_PROJ_DAMAGE, FRIGATE_PROJ_COLOR, 0.0f);
+                                        FRIGATE_PROJ_DAMAGE * projDamageScale,
+                                        FRIGATE_PROJ_COLOR, 0.0f);
                 }
                 else if (s.form == 2)
                 {
                     FireEnemyProjectile(*s.t1, &m_projSkinTorpedo,
                                         &m_impactSkinTorpedo, TORPEDO_PROJ_SPEED,
-                                        TORPEDO_PROJ_DAMAGE, TORPEDO_PROJ_COLOR,
+                                        TORPEDO_PROJ_DAMAGE * projDamageScale,
+                                        TORPEDO_PROJ_COLOR,
                                         TORPEDO_SECOND_SHOT_DELAY);
                 }
                 else
                 {
                     FireEnemyProjectile(*s.t1, &m_projSkinType1,
                                         &m_impactSkinType1, ENEMY_PROJ_SPEED,
-                                        ENEMY1_PROJ_DAMAGE, ENEMY1_PROJ_COLOR, 0.0f);
+                                        ENEMY1_PROJ_DAMAGE * projDamageScale,
+                                        ENEMY1_PROJ_COLOR, 0.0f);
                 }
             }
         }
@@ -4793,21 +4999,24 @@ void Game::UpdateRosterEnemies(float dt, std::vector<W3EnemySlot>& roster)
                 {
                     FireInterceptorProjectile(*s.t2, &m_projSkinT2Frigate,
                                               &m_impactSkinT2Frigate,
-                                              T2FRIGATE_PROJ_SPEED, T2FRIGATE_PROJ_DAMAGE,
+                                              T2FRIGATE_PROJ_SPEED,
+                                              T2FRIGATE_PROJ_DAMAGE * projDamageScale,
                                               T2FRIGATE_PROJ_COLOR, T2FRIGATE_BURST_COUNT);
                 }
                 else if (s.form == 2)
                 {
                     FireInterceptorProjectile(*s.t2, &m_projSkinT2Fighter,
                                               &m_impactSkinT2Fighter,
-                                              T2FIGHTER_PROJ_SPEED, T2FIGHTER_PROJ_DAMAGE,
+                                              T2FIGHTER_PROJ_SPEED,
+                                              T2FIGHTER_PROJ_DAMAGE * projDamageScale,
                                               T2FIGHTER_PROJ_COLOR, 1);
                 }
                 else
                 {
                     FireInterceptorProjectile(*s.t2, &m_projSkinType2,
                                               &m_impactSkinType2,
-                                              ENEMY2_PROJ_SPEED, ENEMY2_PROJ_DAMAGE,
+                                              ENEMY2_PROJ_SPEED,
+                                              ENEMY2_PROJ_DAMAGE * projDamageScale,
                                               ENEMY2_PROJ_COLOR, 1);
                 }
             }
@@ -5171,6 +5380,30 @@ void Game::UpdateWave4Stones(float dt)
             // Wave 5 fields ONE tactical bomber (m_bomber at wave level 5);
             // m_bomber2 is parked and never tracked here.
             bomberEdge(m_bomber, m_w5T3WasAlive);
+        }
+        // Final Round: same death-edge drop tracking for the boss roster
+        // and its single Type 3 (m_bomber2 is parked and untracked).
+        if (m_finalRoundStage == FinalRoundStage::Intro ||
+            m_finalRoundStage == FinalRoundStage::Active)
+        {
+            for (size_t i = 0; i < m_bossRoster.size() && i < m_bossDropWasAlive.size(); ++i)
+            {
+                W3EnemySlot& s = m_bossRoster[i];
+                bool alive = false;
+                Vector2 pos{ 0.0f, 0.0f };
+                if (s.state == 1)
+                {
+                    if (s.t1 && !s.t1->IsDestroyed())      { alive = true; pos = s.t1->position; }
+                    else if (s.t2 && !s.t2->IsDestroyed()) { alive = true; pos = s.t2->position; }
+                }
+                if (m_bossDropWasAlive[i] && !alive)
+                {
+                    MaybeDropStone(pos, Wave4StoneKind::DamageBooster,
+                                   W4_DEATH_DROP_CHANCE);
+                }
+                m_bossDropWasAlive[i] = alive ? 1 : 0;
+            }
+            bomberEdge(m_bomber, m_bossT3WasAlive);
         }
     }
 
@@ -5550,9 +5783,30 @@ void Game::PrepareFinalRound()
     m_enemy2Enabled = m_enemy2FrigateEnabled = m_enemy2FighterEnabled = false;
     m_testEnemy.Destroy();       m_frigate.Destroy();       m_torpedoShip.Destroy();
     m_testEnemy2.Destroy();      m_enemy2Frigate.Destroy(); m_enemy2Fighter.Destroy();
-    m_bomber.Destroy();          m_bomber2.Destroy();
+    m_bomber2.Destroy();          // the boss fight fields ONE Type 3
     m_w5Roster.clear();          // slots are already dead; frees the roster
     m_w5DropWasAlive.clear();
+
+    // Final Round roster: six mini-waves of 2-2-3-3-4-4 mixed Type 1/2.
+    BuildBossRoster();
+
+    // Type 3 is present from the start — no intro wait. m_bomber (the
+    // W5 tactical hull was genuinely killed to reach this point) returns
+    // at wave level 9: W4 movement, W4 bomb speed/damage, near-continuous
+    // predicted-position bombing through UpdateBossBombers.
+    {
+        Vector2 t3Pos = m_camera.target;
+        std::vector<Vector2> avoid;
+        for (const W3EnemySlot& s : m_bossRoster)
+        {
+            if (s.state == 1 && s.t1) avoid.push_back(s.t1->position);
+            else if (s.state == 1 && s.t2) avoid.push_back(s.t2->position);
+        }
+        TryFindEnemySpawnPos(m_camera.target, avoid, t3Pos);
+        m_bomber.SetWaveBehavior(9);
+        m_bomber.UseWhiteHitFlash();
+        m_bomber.RespawnAt(t3Pos);
+    }
 
     // Fresh arena for the boss fight: no ordnance or boss shots in flight.
     m_enemyProjectiles.clear();
@@ -5589,7 +5843,13 @@ void Game::UpdateFinalRound(float dt)
 
     case FinalRoundStage::Intro:
         m_finalRoundTimer += dt;
-        m_boss.UpdateIntro(dt, m_player.m_position);
+        // Low-health protection: while enemies are suppressed (or the
+        // post-respawn hold is up) the boss holds position — it must not
+        // approach or attack, same safe-period rule as every other enemy.
+        if (!m_enemiesSuppressed && m_respawnPrepTimer <= 0.0f)
+        {
+            m_boss.UpdateIntro(dt, m_player.m_position);
+        }
         {
             const bool shieldUp = m_boss.ShieldUp();
             if (shieldUp != m_bossShieldWasUp)
@@ -5605,7 +5865,15 @@ void Game::UpdateFinalRound(float dt)
         break;
 
     case FinalRoundStage::Active:
-        m_boss.UpdateCombat(dt, m_player.m_position);
+    {
+        // Low-health protection: suppressed/prep holds freeze the boss's
+        // movement AND its volley queue — it cannot approach or attack.
+        // Already-queued volleys stay queued and fire on release.
+        const bool bossLive = !m_enemiesSuppressed && m_respawnPrepTimer <= 0.0f;
+        if (bossLive)
+        {
+            m_boss.UpdateCombat(dt, m_player.m_position);
+        }
 
         // Shield edge detection: bullets can break the shield during the
         // Intro flight too, so this runs for both live stages — the cue
@@ -5621,9 +5889,10 @@ void Game::UpdateFinalRound(float dt)
 
         // Drain queued attack volleys -> real projectiles in the shared
         // enemy-projectile pool: Pulse skin, fixed damage, boss-shot flag
-        // so player impacts spawn the Spark effect.
+        // so player impacts spawn the Spark effect. Held during
+        // suppression/prep — queued volleys simply wait.
         Boss::Volley volley;
-        while (m_boss.TryGetVolley(volley))
+        while (bossLive && m_boss.TryGetVolley(volley))
         {
             // Audio: PulseBurst gets the energy+firing signature, Ring
             // gets the shot+sparkle pair — once per volley, never per
@@ -5668,9 +5937,26 @@ void Game::UpdateFinalRound(float dt)
             m_finalRoundStage = FinalRoundStage::Defeat;
             m_finalRoundTimer = 0.0f;
             m_enemyProjectiles.clear();
+
+            // Boss defeat ends the whole battle: every remaining Type
+            // 1/2 roster slot and the Type 3 are removed outright, all
+            // ordnance in flight is cleared, and no respawn — roster or
+            // the 15s Type 3 timer — can ever fire again.
+            m_bossRoster.clear();
+            m_bossMiniWave = 6;
+            m_bossSpawnClock = 0.0f;
+            m_bossT3RespawnTimer = -1.0f;
+            m_bossT3Defeated = true;
+            m_bossT3WasAlive = false;
+            m_bomber.Destroy();
+            m_bomber2.Destroy();
+            m_bombs.clear();
+            m_pendingShots.clear();
+
             PlayBossDeathSound(); // synced with the death strip start
         }
         break;
+    }
 
     case FinalRoundStage::Defeat:
         m_finalRoundTimer += dt;
@@ -5806,6 +6092,155 @@ void Game::UpdateW5Bombers(float dt)
 
     m_bombs.emplace_back(m_bomber.position, target, BOMB_SPEED,
                          ENEMY3_W3_BOMB_AIRTIME);
+}
+
+// ----------------------------------------------------------------------------
+// BuildBossRoster — Final Round entry point: resets the boss-fight
+// progress, then runs the SAME shared roster construction as Waves 3-5
+// with the boss's own six-phase layout (2-2-3-3-4-4 = 18). The shuffled
+// deal gives every mini-wave a random Type 1/Type 2 mix — never fixed
+// alternating groups.
+// ----------------------------------------------------------------------------
+void Game::BuildBossRoster()
+{
+    m_bossT1Kills = 0;
+    m_bossT2Kills = 0;
+    m_bossMiniWave = 0;
+    m_bossSpawnClock = 0.0f;
+    m_bossT3RespawnTimer = -1.0f;
+    m_bossT3Defeated = false;
+    m_bossT3Scored = false;
+    m_bossT3WasAlive = false;
+    static const int kMiniWaveSizes[6] = { 2, 2, 3, 3, 4, 4 };
+    BuildWaveRoster(m_bossRoster, BOSS_T1_REQUIRED, BOSS_T2_REQUIRED,
+                    kMiniWaveSizes, 6);
+    m_bossDropWasAlive.assign(m_bossRoster.size(), 0);
+}
+
+// ----------------------------------------------------------------------------
+// UpdateBossEnemies — the Final Round mini-wave controller: the shared
+// spawn director (identical clear-gating as Waves 3-5) plus roster AI and
+// projectile fire. Mini-wave arrivals spawn behind the boss — the
+// director's view anchor is pushed to the boss's far side from the
+// player — while the boss itself keeps attacking independently through
+// UpdateFinalRound. Per-mini-wave difficulty rides on wave levels
+// 8+miniWave inside the enemy classes (speed, fire cadence, predictive
+// aim, hull) with a small projectile-damage ramp on top.
+// ----------------------------------------------------------------------------
+void Game::UpdateBossEnemies(float dt)
+{
+    if (m_finalRoundStage != FinalRoundStage::Intro &&
+        m_finalRoundStage != FinalRoundStage::Active)
+    {
+        return;
+    }
+
+    // Spawn anchor: a point past the boss's protected zone on the side
+    // AWAY from the player — arrivals materialize behind the Dreadnought.
+    Vector2 anchor = m_camera.target;
+    if (m_boss.IsAlive())
+    {
+        const float dx = m_boss.m_position.x - m_player.m_position.x;
+        const float dy = m_boss.m_position.y - m_player.m_position.y;
+        const float len = std::hypot(dx, dy);
+        const float off = Boss::BOSS_ZONE_RADIUS + BOSS_SPAWN_ANCHOR_PAD;
+        anchor = (len > 1.0f)
+            ? Vector2{ m_boss.m_position.x + dx / len * off,
+                       m_boss.m_position.y + dy / len * off }
+            : m_boss.m_position;
+    }
+
+    // levelStep 1 -> member wave levels 8..13 across the six mini-waves.
+    UpdateSpawnDirector(dt, m_bossRoster, m_bossMiniWave, m_bossSpawnClock,
+                        8, 6, 1, &anchor);
+
+    // Time Slow: roster enemies freeze exactly like Wave 5 — Update is
+    // skipped so position, AI state, and fire timers resume naturally.
+    if (m_timeSlowTimer <= 0.0f)
+    {
+        UpdateRosterEnemies(dt, m_bossRoster,
+                            1.0f + 0.04f * static_cast<float>(m_bossMiniWave));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateBossBombers — the Final Round Type 3 lifecycle, fully independent
+// of the mini-wave controller. m_bomber's own Update (wave-level-9
+// wander + 0.8s attack cadence) already runs through the shared
+// BomberActive path; here its launch pulses get predicted-position
+// targeting (identical to Wave 5's method B) and its death respawns on
+// the flat 15s timer. The timer arms on ANY death while the fight is
+// live; the genuine post-clear kill sets m_bossT3Defeated and ends it.
+// ----------------------------------------------------------------------------
+void Game::UpdateBossBombers(float dt)
+{
+    if (m_finalRoundStage != FinalRoundStage::Intro &&
+        m_finalRoundStage != FinalRoundStage::Active)
+    {
+        return;
+    }
+
+    // Launch: predicted future position — same lead math as Wave 5.
+    // Gated with the roster so Time Slow / suppression / respawn holds
+    // pause bombing exactly like every other enemy attack.
+    if (m_timeSlowTimer <= 0.0f &&
+        !m_bomber.IsDestroyed() && m_bomber.m_bombRequested)
+    {
+        m_bomber.m_bombRequested = false;
+
+        const float dist = std::hypot(m_player.m_position.x - m_bomber.position.x,
+                                      m_player.m_position.y - m_bomber.position.y);
+        const float leadTime = (dist / BOMB_SPEED) * W4_PREDICTION_FACTOR;
+        Vector2 target = {
+            m_player.m_position.x + m_player.m_velocity.x * leadTime,
+            m_player.m_position.y + m_player.m_velocity.y * leadTime };
+        target.x = std::max(-WORLD_EXTENT, std::min(target.x, WORLD_EXTENT));
+        target.y = std::max(-WORLD_EXTENT, std::min(target.y, WORLD_EXTENT));
+
+        m_bombs.emplace_back(m_bomber.position, target, BOMB_SPEED,
+                             ENEMY3_W3_BOMB_AIRTIME);
+    }
+
+    // Respawn lifecycle: alive -> timer idles; dead -> 15s countdown;
+    // the final genuine kill (m_bossT3Defeated) never re-arms.
+    if (!m_bomber.IsDestroyed())
+    {
+        m_bossT3RespawnTimer = -1.0f;
+        return;
+    }
+    if (m_bossT3Defeated)
+    {
+        return;
+    }
+    if (m_bossT3RespawnTimer < 0.0f)
+    {
+        m_bossT3RespawnTimer = BOSS_T3_RESPAWN_DELAY;
+        return;
+    }
+    m_bossT3RespawnTimer -= dt;
+    if (m_bossT3RespawnTimer <= 0.0f)
+    {
+        // Live roster positions the returning bomber must avoid.
+        std::vector<Vector2> avoid;
+        for (const W3EnemySlot& s : m_bossRoster)
+        {
+            if (s.state != 1) continue;
+            if (s.t1 && !s.t1->IsDestroyed())      avoid.push_back(s.t1->position);
+            else if (s.t2 && !s.t2->IsDestroyed()) avoid.push_back(s.t2->position);
+        }
+        Vector2 pos;
+        if (TryFindEnemySpawnPos(m_camera.target, avoid, pos))
+        {
+            m_bomber.SetWaveBehavior(9);   // Final Round cadence restored
+            m_bomber.UseWhiteHitFlash();
+            m_bomber.RespawnAt(pos);       // health<=0 -> fresh hull
+            m_bossT3RespawnTimer = -1.0f;
+        }
+        else
+        {
+            m_bossT3RespawnTimer = 0.5f;   // no valid spot — retry shortly
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
