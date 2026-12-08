@@ -123,4 +123,10 @@ public:
     // Draws the distant-galaxy sprite growing from a small swirl to
     // screen-filling and back. cover is 0->1->0 across the sequence.
     void DrawGalaxyTravel(float cover) const;
+
+    // Final Round reward pickup: draws the same galaxy sprite centered
+    // on an arbitrary world position (call INSIDE BeginMode2D). Used by
+    // the Teleport Galaxy reward so the pickup matches the procedural
+    // galaxies exactly.
+    void DrawGalaxySprite(Vector2 worldPos, float worldSize) const;
 };

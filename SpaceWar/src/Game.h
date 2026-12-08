@@ -43,6 +43,8 @@
 #include "AssetManager.h"
 #include "HealingStone.h"
 #include "Wave4Stone.h"
+#include "MagnetStone.h"
+#include "TeleportGalaxy.h"
 #include "EnemyInterceptor.h"
 #include "EnemyProjectile.h"
 #include "EnemyBomber.h"
@@ -51,6 +53,7 @@
 #include "ProjectileImpact.h"
 #include "SpaceBackground.h"
 #include "UnlockProgress.h"
+#include "HighScore.h"
 
 enum class GameState
 {
@@ -69,6 +72,8 @@ class Game
 
     // Black-hole contact screen flash length (seconds = 1000ms).
     static constexpr float BLACK_HOLE_FLASH_DURATION = 1.0f;
+    // Galaxy-collect screen flash length — same 1s envelope, pure white.
+    static constexpr float GALAXY_FLASH_DURATION = 1.0f;
 
 private:
     int   m_screenWidth;
@@ -135,6 +140,16 @@ private:
 
     std::vector<HealingStone> m_healingStones; // Active healing pickups
     float m_stoneSpawnTimer;                   // Countdown to next spawn attempt
+
+    // Wave-5 completion rewards — live only during the Final Round:
+    // Teleport Galaxy (spawns once at boss <=25% HP, teleports the player
+    // to the boss's far side) and Magnet Stone (20s spawn cycle, 6s
+    // lifetime, grants a 10s arena-wide stone attraction).
+    std::vector<TeleportGalaxy> m_bossGalaxies; // at most one, single-use
+    bool  m_bossGalaxySpawned;   // one spawn per Final Round battle
+    std::vector<MagnetStone> m_magnetStones;    // at most one at a time
+    float m_magnetStoneSpawnTimer; // 20s spawn cycle countdown
+    float m_magnetTimer;          // >0: attraction effect seconds remaining
 
     // Wave-4 special abilities: collectible stones + their effects.
     // DamageBooster stones spawn randomly in the arena; Energy stones
@@ -243,7 +258,8 @@ private:
     std::vector<CosmicMote> m_cosmicMotes;
     float m_cosmicGatherTimer; // >0 while the gathering effect is active
 
-    // Galaxy transportation (T key): timed warp sequence owned by Game.
+    // Galaxy transportation: timed warp sequence owned by Game (no key
+    // binding — travel happens through galaxy portals).
     // m_transportTimer > 0 while active; the player is relocated once at
     // peak galaxy coverage. No Player state is reset — only m_position
     // and the camera target change.
@@ -254,6 +270,7 @@ private:
     // retrigger the jump (or spam validation) on consecutive frames.
     float m_blackHoleCooldown;
     float m_blackHoleFlashTimer; // 1s screen flash armed on hole contact
+    float m_galaxyFlashTimer;    // 1s WHITE screen flash armed on galaxy collect
 
     // Healing-stone collection FX: lightweight homing particles + burst
     // rings spawned once per pickup, plus a brief yellow glow on the player.
@@ -292,8 +309,8 @@ private:
     EnemyInterceptor m_enemy2Fighter; // Type 2 Fighter (variant 2, strafe follow)
     EnemyBomber m_bomber; // Type 3: slow world-wide wanderer (Phase 1)
 
-    // Runtime enable toggles (keys 1/7/8 for the Type 1 forms, 2 for
-    // Type 2): a disabled enemy freezes in place,
+    // Runtime enable toggles (driven by wave logic and dev jumps — no
+    // direct key bindings): a disabled enemy freezes in place,
     // is not drawn, cannot shoot, and is excluded
     // from engagement, bullet hits, and respawning. Type 3 is unaffected.
     bool m_enemy1Enabled;   // Fighter
@@ -350,6 +367,30 @@ private:
     // can never grant wave-completion rewards.
     bool m_devMenuOpen;
     int  m_devMenuSelection;
+
+    // Pause (top-right menu icon): while true every gameplay update is
+    // suspended exactly like the dev menu; the icon or ESC resumes.
+    bool m_paused;
+
+    // Menu-button press feedback: stamped with GetTime() on every icon
+    // click (pause and resume); DrawPauseIcon reads it for the brief
+    // press animation — same pattern as Player's weapon-select stamp.
+    double m_menuPressTime;
+
+    // HUD status-icon column under the pause button: the currently
+    // active ability/status effects ordered by activation start.
+    // UpdateHudIconOrder rebuilds it from live state each frame —
+    // entries are appended on the inactive->active edge and erased on
+    // the reverse edge, so re-activations sort as new starts.
+    enum class HudIconKind
+    {
+        Shield,        // any shield layer active (boost/E/stone)
+        EnergyWave,    // expansion ring playing (m_energyWaveFxTimer)
+        DamageBoost,   // m_damageBoostTimer > 0
+        OrbitSplash,   // m_orbitSplashTimer > 0
+        TimeSlow       // m_timeSlowTimer > 0
+    };
+    std::vector<HudIconKind> m_hudIconOrder;
 
     // Wave 2 progression: after Wave 1 completes, the shared 3s prep hold
     // (m_respawnPrepTimer) runs, then two consecutive mini-waves spawn —
@@ -574,6 +615,37 @@ private:
     // > 0 enemies hold position and cannot attack or deal contact damage.
     float m_respawnPrepTimer;
 
+    // 3-Life system: lives are shared across the entire run (Wave 1
+    // through the Final Boss) and are lost ONLY when health reaches
+    // zero — damage alone never costs a life. The third loss ends the
+    // run in Game Over. m_respawnTimer counts the 5s auto-respawn delay
+    // (last 3s show a placeholder 3-2-1). m_levelStartScore snapshots
+    // the run score at each level's start so a normal-level death can
+    // discard only that level's earnings — previous levels keep theirs.
+    // The playtimer is run-wide and never rolls back. m_highScore
+    // persists the best finished run (score + gameplay time).
+    //
+    // Heart-loss feedback: each lost life plays its 3-frame slice of the
+    // provided heart strip ONCE at LIFE_ANIM_FPS on its HUD slot, then
+    // the heart disappears. m_lifeAnimIndex is the animating slot
+    // (-1 = none) and m_lifeAnimTimer its elapsed time — purely visual,
+    // armed only on the death edge so it can never restart mid-sequence.
+    static constexpr int   STARTING_LIVES = 3;
+    static constexpr float RESPAWN_DELAY_SECONDS     = 5.0f; // s after death -> respawn
+    static constexpr float RESPAWN_COUNTDOWN_SECONDS = 3.0f; // final-N-seconds 3-2-1
+    static constexpr float LIFE_ANIM_FPS             = 6.0f; // heart strip playback rate
+    static constexpr int   LIFE_ANIM_FRAMES          = 7;    // frames in the heart strip
+    // Each sprite holds ALL THREE hearts; a single heart's loss plays
+    // only its own 3-frame slice (intact -> shrinking -> empty cell).
+    static constexpr int   LIFE_ANIM_SLOT_FRAMES     = 3;
+    int   m_lives;
+    float m_respawnTimer;      // >0: seconds until auto-respawn
+    int   m_lifeAnimIndex;     // HUD slot playing its loss animation (-1 = none)
+    float m_lifeAnimTimer;     // elapsed time of the running heart animation
+    bool  m_gameOver;          // terminal: world frozen, no respawn
+    int   m_levelStartScore;
+    HighScore m_highScore;
+
     // Scoring: total score + per-type kill counters (persist across respawns)
     int m_score;
     int m_t1Kills;
@@ -614,8 +686,21 @@ private:
     void UpdateCosmicGather(float dt);  // GameFX.cpp — mote steering/emission/aging
     void DrawCosmicGather() const;      // GameFX.cpp — glow motes over the ship
     void DrawBlackHoleFlash() const;    // GameFX.cpp — 1s screen flash on contact
+    void DrawGalaxyFlash() const;       // GameFX.cpp — 1s white flash on galaxy collect
+    void DrawScreenFlash(float timer, float duration, Color color) const; // shared flash primitive
+    void DrawLifeHearts() const;        // 3-life HUD hearts + loss animation
+    void PlayLifeLostSound();           // one-shot life-lost.wav
+    void DrawPauseIcon() const;         // top-right pause button (clickable)
+    void DrawPausedOverlay() const;     // centred PAUSED readout while m_paused
+    void DrawHudIconColumn() const;     // ability/status icons under menu btn
+    void DrawAlarmIcon() const;         // blinking alert icon (alarms only)
+    void DrawEnergyWaveHud() const;     // 10-segment EWAVE charge (W4+ unlock)
+    void DrawWeaponColumn() const;      // 4 weapon slots under the hearts
+    void UpdateHudIconOrder();          // maintain m_hudIconOrder each frame
+    void DrawRespawnCountdown() const;  // placeholder 3-2-1 in final 3s
+    void DrawGameOver() const;          // GAME OVER + final score/timer
 
-    // Galaxy transportation (T key)
+    // Galaxy transportation (portal contact only — no key binding)
     void UpdateTransport(float dt);                    // warp timer + relocation
     void CheckBlackHoleContact(float dt);              // galaxy-center hole -> relocate
     bool TryFindTransportDestination(Vector2& outPos) const; // validated random spot
@@ -671,6 +756,13 @@ private:
     void UpdateHealingStones(float dt);
     void TrySpawnHealingStone();
     bool TryFindStoneSpawnPos(Vector2& outPos) const;
+
+    // Wave-5 completion rewards (Final Round only)
+    void UpdateBossRewards(float dt);        // spawn/collect/magnet timers
+    void ApplyMagnetPull(Vector2& stonePos, float dt) const; // reel-in move
+    bool TryFindGalaxySpawnPos(Vector2& outPos) const;
+    bool TryFindGalaxyTeleportDestination(Vector2& outPos) const;
+    void CollectTeleportGalaxy();            // consume + far-side teleport
     void UpdateCollectEffects(float dt);
     void SpawnStoneCollectEffect(Vector2 pos);
     void UpdateShieldImpacts(float dt);
@@ -764,7 +856,10 @@ private:
     // Developer testing menu (F10): input handling while open, the
     // wave-jump reset/re-entry, and the on-screen panel.
     void UpdateDevMenu();
-    void DevJumpToWave(int wave); // 1..4 — implemented waves only
+    void DevJumpToWave(int wave, bool testingGrants = true,
+                       bool freshRun = true); // 1..6 — implemented waves only
+    void RestartCurrentLevel();   // life-loss restart: current wave only
+    void PerformRespawn();        // 5s auto-respawn: level restart or boss resume
     void DrawDevMenu() const;
     void W3KillCredit(W3EnemySlot& slot); // genuine kill: score + counters
 

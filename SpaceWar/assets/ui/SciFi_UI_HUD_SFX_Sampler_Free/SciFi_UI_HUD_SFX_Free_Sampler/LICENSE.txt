@@ -1,0 +1,31 @@
+Sci-Fi UI & HUD SFX Pack - License
+Copyright (c) 2026 Sonneblom Studio (sonneblomstudio.itch.io). All rights reserved.
+
+This is a royalty-free license. By downloading or purchasing this pack you may:
+
+  1. Use the sounds in any number of commercial or non-commercial projects:
+     games, apps, websites, videos (including monetized videos and streams),
+     animations, presentations and interactive installations.
+  2. Edit, layer, process, pitch, trim or combine the sounds in any way.
+  3. Ship the sounds inside your compiled/packaged product (game builds,
+     app bundles, web builds), including products you sell.
+
+Attribution is not required (a credit to "Sonneblom Studio" is appreciated).
+
+You may NOT:
+
+  - Resell, share, sublicense or redistribute the sounds themselves, as-is or
+    modified, as sound effects, sample packs, asset packs, libraries, or in
+    any form where the sounds can be used by others as stand-alone audio
+    (e.g. in a free or paid asset store pack, template or sound library).
+  - Claim the sounds as your own original recordings, or register them with
+    content-ID / audio fingerprinting services.
+  - Use the sounds as a dataset to train or fine-tune AI / machine-learning
+    audio models.
+
+Open-source projects: you may include the sounds in your project's
+repository as part of the game/app, provided they are not offered as a
+separate sound collection and this license file is kept next to them.
+
+The sounds are provided "as is", without warranty of any kind.
+Questions: contact us via our itch.io page (sonneblomstudio.itch.io).

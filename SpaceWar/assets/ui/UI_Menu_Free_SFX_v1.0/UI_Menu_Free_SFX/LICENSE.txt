@@ -1,0 +1,22 @@
+UI & MENU - FREE SFX PACK - LICENSE
+
+Copyright (c) 2026 the author of the itch.io page this pack was downloaded from.
+
+You CAN:
+- Use these sounds for free in personal and commercial projects: video games,
+  game jams, apps, videos, streams, animations, prototypes.
+- Edit, layer, pitch, cut and mix them as you like.
+- Ship them inside your finished game or project in any form, including
+  compiled builds and game data files.
+
+You CANNOT:
+- Sell, share or redistribute the sounds on their own, in this pack or in any
+  other sound pack, asset pack, sample library or sound database, free or paid,
+  even if modified.
+- Upload them to asset stores or sound sites as your own work.
+- Use them as training data for AI or machine learning models.
+
+Credit is appreciated but not required. If you want to credit: "Sound effects:
+UI & Menu SFX Pack (itch.io)".
+
+The sounds are provided "as is", without warranty of any kind.

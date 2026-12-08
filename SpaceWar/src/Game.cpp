@@ -6,15 +6,9 @@
 
 #include "Game.h"
 #include "ChunkDecor.h"
+#include "UiKit.h"
 #include <cmath>
 #include <algorithm>
-
-// ----------------------------------------------------------------------------
-// TEMPORARY DEBUG DAMAGE — remove once enemy/asteroid/boss damage exists.
-// Press F1 once to deal DEBUG_DAMAGE_AMOUNT percent damage to the player.
-// ----------------------------------------------------------------------------
-constexpr int   DEBUG_DAMAGE_KEY = KEY_F1;
-constexpr float DEBUG_DAMAGE_AMOUNT = 10.0f;
 
 // ----------------------------------------------------------------------------
 // Playable World — INFINITE. m_worldWidth/Height now describe only the
@@ -108,7 +102,7 @@ constexpr int   RAIN_MAX_SPAWN_ATTEMPTS = 12;
 constexpr int   FLAME_MAX_PARTICLES     = 800;  // hard cap on trail motes
 
 // ----------------------------------------------------------------------------
-// Galaxy transportation (T key)
+// Galaxy transportation (portal contact only — no key binding)
 // ----------------------------------------------------------------------------
 // Timed warp: galaxy swells to cover the screen, the player is relocated at
 // peak coverage, then the view recedes to reveal the destination. Total
@@ -248,6 +242,19 @@ constexpr float BOSS_SPAWN_ANCHOR_PAD  = 160.0f; // past the protected zone
 // Final Round only: Healing Stones restore 5 HP instead of the shared
 // HEALING_AMOUNT (1 HP) used by every earlier wave.
 constexpr float BOSS_HEALING_AMOUNT   = 5.0f;
+
+// Wave-5 completion rewards — active only during the Final Round:
+// Magnet Stone spawn cadence/lifetime/effect and the Teleport Galaxy's
+// spawn threshold, pickup radius, and teleport safety margins.
+constexpr float MAGNET_STONE_SPAWN_INTERVAL = 40.0f; // s between spawns
+constexpr float MAGNET_EFFECT_DURATION     = 10.0f; // s attraction window
+constexpr float MAGNET_PULL_MAX_SPEED      = 2400.0f; // px/s reel-in cap
+constexpr float MAGNET_PULL_SNAP_DIST      = 48.0f;  // collect snap distance
+constexpr float GALAXY_SPAWN_MIN_PLAYER    = 320.0f; // px from player
+constexpr float GALAXY_BOSS_SPAWN_CLEAR    = 380.0f; // outside protected zone
+constexpr float GALAXY_TELEPORT_ZONE_CLEAR = 70.0f;  // past zone + ship radius
+constexpr int   GALAXY_TELEPORT_MAX_ATTEMPTS = 64;
+constexpr float GALAXY_TELEPORT_JITTER_MAX = 700.0f; // fallback search radius
 
 // ----------------------------------------------------------------------------
 // Bomber (Type 3) initial spawn — one instance ANYWHERE in the world.
@@ -448,12 +455,16 @@ Game::Game(int screenWidth, int screenHeight)
     , m_playerWasDead(false)
     , m_background(m_screenWidth, m_screenHeight, m_worldWidth, m_worldHeight)
     , m_stoneSpawnTimer(0.0f)
+    , m_bossGalaxySpawned(false)
+    , m_magnetStoneSpawnTimer(0.0f)
+    , m_magnetTimer(0.0f)
     , m_asteroidSpawnTimer(0.8f)
     , m_rainSpawnTimer(1.2f)
     , m_transportTimer(0.0f)
     , m_transportRelocated(false)
     , m_blackHoleCooldown(0.0f)
     , m_blackHoleFlashTimer(0.0f)
+    , m_galaxyFlashTimer(0.0f)
     , m_cosmicGatherTimer(0.0f)
     , m_healGlowTimer(0.0f)
     , m_testEnemy({ 1300.0f, 620.0f }, 20.0f, -FOLLOW_LANE_SEPARATION)  // follow slot, port side
@@ -478,6 +489,8 @@ Game::Game(int screenWidth, int screenHeight)
     , m_w2RewardNoticeTimer(0.0f)
     , m_devMenuOpen(false)
     , m_devMenuSelection(0)
+    , m_paused(false)
+    , m_menuPressTime(-100.0)
     , m_wave2Stage(Wave2Stage::Inactive)
     , m_w2M1T1Defeated(false)
     , m_w2M1T2Defeated(false)
@@ -555,6 +568,12 @@ Game::Game(int screenWidth, int screenHeight)
     , m_timeSlowLocVignette(-1)
     , m_timeSlowGenuineUnlock(false)
     , m_respawnPrepTimer(0.0f)
+    , m_lives(STARTING_LIVES)
+    , m_respawnTimer(0.0f)
+    , m_lifeAnimIndex(-1)
+    , m_lifeAnimTimer(0.0f)
+    , m_gameOver(false)
+    , m_levelStartScore(0)
     , m_enemyActivateTimer(0.0f)
     , m_enemy1RespawnTimer(ENEMY_RESPAWN_DELAY)
     , m_frigateRespawnTimer(ENEMY_RESPAWN_DELAY)
@@ -704,6 +723,64 @@ void Game::Update(float dt)
         return;
     }
 
+    // Pause icon (top-right corner): a left-click inside its rect
+    // toggles the pause. While paused every gameplay update below is
+    // suspended — same full-freeze pattern as the dev menu — and a
+    // second icon click or ESC resumes. Clicks on the icon are also
+    // ignored by the player's shooting toggle (see Player.cpp).
+    const bool iconClicked =
+        IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        PointInPauseIcon(GetMousePosition());
+    if (iconClicked)
+    {
+        // Button feedback: press animation stamp + UI click sound, once
+        // per click — covers both pausing and resuming via the icon.
+        m_menuPressTime = GetTime();
+        PlayUiClick();
+    }
+    if (m_paused)
+    {
+        if (iconClicked || IsKeyPressed(KEY_ESCAPE))
+        {
+            m_paused = false;
+        }
+        else
+        {
+            return;
+        }
+    }
+    else if (iconClicked)
+    {
+        m_paused = true;
+        return;
+    }
+
+    // HUD status-icon column: refresh activation order from live state
+    // every frame (frozen while paused, consistent with frozen timers).
+    UpdateHudIconOrder();
+
+    // Weapon slot clicks: the left-side column under the hearts selects
+    // weapons through the same Player::SelectWeapon path as keys 1-4 —
+    // locked slots are ignored inside it. Clicks on the column never
+    // reach the shooting toggle (suppressed in Player::Update).
+    if (!m_player.m_isDead &&
+        IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    {
+        const int slot = WeaponSlotIndexAt(GetMousePosition());
+        if (slot >= 0)
+        {
+            m_player.SelectWeapon(slot);
+        }
+    }
+
+    // Game Over (third life lost): the entire world freezes — no enemy,
+    // boss, projectile, timer, or player updates run. Only the dev menu
+    // above stays live so testing jumps can still reset the run.
+    if (m_gameOver)
+    {
+        return;
+    }
+
     // Wave 5 is the final wave: once it AND the Final Round have
     // genuinely completed, the game stops permanently. No enemy
     // spawning/respawning, mini-wave progression, attack timers,
@@ -726,11 +803,27 @@ void Game::Update(float dt)
     // player instantly (no key, no animation).
     CheckBlackHoleContact(dt);
 
-    // Black-hole screen flash decay (1s, armed on contact)
+    // Black-hole + galaxy screen flashes decay (1s each, armed on contact)
     if (m_blackHoleFlashTimer > 0.0f)
     {
         m_blackHoleFlashTimer -= dt;
     }
+    if (m_galaxyFlashTimer > 0.0f)
+    {
+        m_galaxyFlashTimer -= dt;
+    }
+
+    // Weapon 6 (Zapper) availability follows the live Final Round stage —
+    // re-asserted every frame so wave jumps, boss defeat, and battle end
+    // all resolve correctly without touching Player internals.
+    m_player.SetWeapon6Allowed(
+        m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Active);
+
+    // Weapon 2 (Big Space Gun, key 4) unlocks on Wave-1 completion —
+    // m_wave1Stage stays Complete through Waves 2-5 and the Final Round,
+    // and wave jumps back to Wave 1 re-lock it, matching a fresh run.
+    m_player.SetWeapon2Allowed(m_wave1Stage == WaveStage::Complete);
 
     // 1. Update player (player reads camera to calculate world-space mouse
     // target). Skipped during the warp — controls are suspended, and every
@@ -743,13 +836,67 @@ void Game::Update(float dt)
         m_player.Update(dt, m_camera);
     }
 
-    // 1a. Death edge: one strong shake as the ship's explosion begins.
-    // Rising-edge detected so it fires exactly once per death.
+    // 1a. Death edge: one strong shake as the ship's explosion begins,
+    // plus the 3-Life bookkeeping — health reaching zero costs exactly
+    // one life. The third loss ends the run (Game Over freezes the
+    // world); earlier losses arm the 5s auto-respawn countdown. The
+    // Magnet Stone attraction ends instantly on death.
     if (m_player.m_isDead && !m_playerWasDead)
     {
         AddCameraShake(SHAKE_DEATH);
+        --m_lives;
+        // Heart-loss feedback: the lost slot plays its 7-frame strip
+        // once (skipped at zero lives — every heart is already gone)
+        // while the life-lost sound fires on EVERY loss including the
+        // last. Armed only on this rising edge, so nothing can retrigger
+        // it during the death sequence.
+        if (m_lives > 0)
+        {
+            m_lifeAnimIndex = m_lives;
+            m_lifeAnimTimer = 0.0f;
+        }
+        PlayLifeLostSound();
+        m_magnetTimer = 0.0f;
+        if (m_lives <= 0)
+        {
+            m_lives = 0;
+            m_gameOver = true;
+            // The run is over — record the final score/time if it beats
+            // the stored best (no-op otherwise).
+            m_highScore.SubmitRun(m_score, m_gameTimer);
+        }
+        else
+        {
+            m_respawnTimer = RESPAWN_DELAY_SECONDS;
+        }
     }
     m_playerWasDead = m_player.m_isDead;
+
+    // Auto-respawn countdown: ~5s after death the player returns — the
+    // Final Round resumes in place; a normal level restarts from its
+    // beginning with only that level's score discarded (the run-wide
+    // playtimer keeps accumulating).
+    if (m_player.m_isDead && m_respawnTimer > 0.0f)
+    {
+        m_respawnTimer -= dt;
+        if (m_respawnTimer <= 0.0f)
+        {
+            m_respawnTimer = 0.0f;
+            PerformRespawn();
+        }
+    }
+
+    // Heart-loss animation: advance the one-shot strip; when it runs
+    // out the heart stays gone (its slot is already past m_lives).
+    if (m_lifeAnimIndex >= 0)
+    {
+        m_lifeAnimTimer += dt;
+        if (m_lifeAnimTimer >=
+            static_cast<float>(LIFE_ANIM_SLOT_FRAMES) / LIFE_ANIM_FPS)
+        {
+            m_lifeAnimIndex = -1;
+        }
+    }
 
     // 2. Spawn a bullet if the player requested one this frame — held
     // during the respawn-preparation window so the player cannot shoot
@@ -781,6 +928,10 @@ void Game::Update(float dt)
     // 3b1. Wave-4 stones: booster spawns, enemy energy drops, collection,
     // Q activation — internally gated on Wave4Stage::Active.
     UpdateWave4Stones(dt);
+
+    // 3b1b. Wave-5 completion rewards: Magnet Stone spawns/collection +
+    // attraction timer, Teleport Galaxy spawn/collect — Final Round only.
+    UpdateBossRewards(dt);
 
     // 3b2. Collection FX: homing particles, burst rings, player glow
     UpdateCollectEffects(dt);
@@ -1121,14 +1272,21 @@ void Game::Update(float dt)
     // Runs every frame; internally no-ops outside its live stages.
     UpdateFinalRound(dt);
 
-    // Continuous game playtime: counts from Wave-1 gameplay start through
-    // every wave and mini-wave — wave transitions never reset it and enemy
-    // respawns don't affect it. Every preparation period is excluded via
-    // the shared m_respawnPrepTimer hold (intro, post-respawn, and the
-    // Wave 1 -> Wave 2 gap all use it). There is no boss/victory state in
-    // the game yet, so the timer keeps running for the whole session; the
-    // final value simply stays visible on the HUD.
-    if (m_gameTimerRunning && m_respawnPrepTimer <= 0.0f)
+    // Overall gameplay timer: ONE run-wide clock from the first
+    // gameplay frame through Wave 1-5 and the Final Boss. It counts
+    // every live gameplay moment — combat, wave/mini-wave prep holds
+    // (the 3s start-of-wave invulnerability included), death
+    // countdowns, and respawn grace — and never resets on wave
+    // transitions, life loss, level restarts, or respawns. It pauses
+    // only for non-gameplay sequences: the Wave-1 announcement, the
+    // Final Round intro flight and death cinematic, the victory
+    // freeze, Game Over, and the dev menu (which early-returns above).
+    const bool gameplayLive =
+        m_wave1Stage != WaveStage::Announcement &&
+        m_finalRoundStage != FinalRoundStage::Intro &&
+        m_finalRoundStage != FinalRoundStage::Defeat &&
+        m_finalRoundStage != FinalRoundStage::Complete;
+    if (m_gameTimerRunning && gameplayLive && !m_gameOver)
     {
         m_gameTimer += dt;
     }
@@ -1321,106 +1479,6 @@ void Game::Update(float dt)
         }
 
         m_bombs.emplace_back(m_bomber.position, target, BOMB_SPEED);
-    }
-
-    // Runtime enemy toggles: 1 = Enemy Type 1, 2 = Enemy Type 2.
-    // Disabling freezes the enemy completely (no update/draw/shoot/contact/
-    // respawn) and clears its transient combat state; re-enabling resumes it
-    // exactly where it was. Type 3 (Bomber) is intentionally unaffected.
-    // Locked while a wave stage is active so the Wave-1 two-enemy sequence
-    // (and future waves) cannot be bypassed by a debug toggle.
-    if (m_wave1Stage == WaveStage::Complete &&
-        m_wave3Stage != Wave3Stage::Prep && m_wave3Stage != Wave3Stage::Active &&
-        m_wave4Stage != Wave4Stage::Prep && m_wave4Stage != Wave4Stage::Active &&
-        m_wave5Stage != Wave5Stage::Prep && m_wave5Stage != Wave5Stage::Active)
-    {
-        if (IsKeyPressed(KEY_ONE))
-        {
-            m_enemy1Enabled = !m_enemy1Enabled;
-            if (!m_enemy1Enabled)
-            {
-                m_testEnemy.m_shotRequested = false;
-            }
-        }
-        if (IsKeyPressed(KEY_TWO))
-        {
-            m_enemy2Enabled = !m_enemy2Enabled;
-            if (!m_enemy2Enabled)
-            {
-                m_testEnemy2.m_shotRequested = false;
-            }
-        }
-
-        // Type 1 form toggles: 7 = Frigate, 8 = Torpedo Ship. Disabling also
-        // cancels that form's queued delayed shots so nothing fires after.
-        if (IsKeyPressed(KEY_SEVEN))
-        {
-            m_frigateEnabled = !m_frigateEnabled;
-            if (!m_frigateEnabled)
-            {
-                m_frigate.m_shotRequested = false;
-            }
-        }
-        if (IsKeyPressed(KEY_EIGHT))
-        {
-            m_torpedoEnabled = !m_torpedoEnabled;
-            if (!m_torpedoEnabled)
-            {
-                m_torpedoShip.m_shotRequested = false;
-                m_pendingShots.erase(std::remove_if(m_pendingShots.begin(),
-                    m_pendingShots.end(),
-                    [](const PendingEnemyShot& s) { return s.form == 2; }),
-                    m_pendingShots.end());
-            }
-        }
-
-        // Type 2 form toggles: 9 = Frigate, 0 = Fighter. Disabling also clears
-        // the transient shot flag and cancels that form's queued burst shots.
-        if (IsKeyPressed(KEY_NINE))
-        {
-            m_enemy2FrigateEnabled = !m_enemy2FrigateEnabled;
-            if (!m_enemy2FrigateEnabled)
-            {
-                m_enemy2Frigate.m_shotRequested = false;
-                m_pendingShots.erase(std::remove_if(m_pendingShots.begin(),
-                    m_pendingShots.end(),
-                    [](const PendingEnemyShot& s) { return s.form == 11; }),
-                    m_pendingShots.end());
-            }
-        }
-        if (IsKeyPressed(KEY_ZERO))
-        {
-            m_enemy2FighterEnabled = !m_enemy2FighterEnabled;
-            if (!m_enemy2FighterEnabled)
-            {
-                m_enemy2Fighter.m_shotRequested = false;
-            }
-        }
-    }
-
-    // Temporary debug damage (single press per hit, not per frame)
-    if (IsKeyPressed(DEBUG_DAMAGE_KEY))
-    {
-        m_player.TakeDamage(DEBUG_DAMAGE_AMOUNT);
-    }
-
-    // Galaxy transportation: the T-key warp trigger is disabled — travel
-    // now happens exclusively through galaxy portals (CheckBlackHoleContact).
-    // The warp sequence itself (UpdateTransport/DrawTransportWarp) is left
-    // intact; m_transportTimer simply never starts.
-
-    // Temporary respawn: R only works while the player is dead (single press)
-    if (m_player.m_isDead && IsKeyPressed(KEY_R))
-    {
-        m_player.Respawn(m_camera);
-        // Reposition both enemies inside the (incoming) camera view and
-        // restart the activation delay before they resume following.
-        RepositionEnemiesInView();
-        m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
-        // Respawn preparation: a separate 3s hold during which enemies
-        // cannot attack or deal contact damage. Armed once here — the
-        // countdown lives in Update, not in this per-press branch.
-        m_respawnPrepTimer = RESPAWN_PREP_DELAY;
     }
 
     // 4. Smoothly follow player's new position
@@ -1756,6 +1814,336 @@ bool Game::TryFindStoneSpawnPos(Vector2& outPos) const
     return false;
 }
 
+// ----------------------------------------------------------------------------
+// Wave-5 Completion Rewards (Final Round only)
+// ----------------------------------------------------------------------------
+// UpdateBossRewards owns both redeem rewards' lifecycles: the Magnet
+// Stone's 20s spawn cycle / 6s lifetime / 10s attraction effect, and the
+// Teleport Galaxy's one-shot spawn at boss <=25% HP plus collection.
+// Everything is gated on the Final Round live stages and the session
+// unlocks granted at genuine Wave-5 completion — Waves 1-5 never reach
+// this code.
+// ----------------------------------------------------------------------------
+void Game::UpdateBossRewards(float dt)
+{
+    // Attraction timer always ticks — it can only be armed during the
+    // Final Round anyway, and expiry mid-fight simply ends the pull.
+    if (m_magnetTimer > 0.0f)
+    {
+        m_magnetTimer -= dt;
+        if (m_magnetTimer < 0.0f) m_magnetTimer = 0.0f;
+    }
+
+    const bool rewardsLive =
+        (m_finalRoundStage == FinalRoundStage::Intro ||
+         m_finalRoundStage == FinalRoundStage::Active) &&
+        !m_player.m_isDead;
+
+    // --- Magnet Stone: fixed 20s spawn cycle, at most one in the arena,
+    // 6s lifetime, collected on touch -> 10s attraction effect. ---
+    if (rewardsLive &&
+        m_unlocks.IsUnlocked(SessionReward::MagnetStone))
+    {
+        m_magnetStoneSpawnTimer -= dt;
+        if (m_magnetStoneSpawnTimer <= 0.0f)
+        {
+            // The cycle restarts on schedule whether or not the previous
+            // stone was collected — collection can never delay a spawn.
+            m_magnetStoneSpawnTimer = MAGNET_STONE_SPAWN_INTERVAL;
+            if (m_magnetStones.empty())
+            {
+                Vector2 pos;
+                if (TryFindStoneSpawnPos(pos))
+                {
+                    m_magnetStones.emplace_back(pos);
+                }
+            }
+        }
+
+        for (auto it = m_magnetStones.begin(); it != m_magnetStones.end(); )
+        {
+            it->Update(dt);
+            if (it->IsExpired())
+            {
+                it = m_magnetStones.erase(it);
+                continue;
+            }
+            if (it->Overlaps(m_player.m_position, SHIP_COLLISION_RADIUS))
+            {
+                // Same pickup package as a Healing Stone: identical
+                // collection sound + collect effect, then consumed —
+                // a single collection can never re-trigger.
+                m_magnetTimer = MAGNET_EFFECT_DURATION;
+                m_player.PlayHealingStoneSounds();
+                SpawnStoneCollectEffect(it->position);
+                it = m_magnetStones.erase(it);
+                continue;
+            }
+            ++it;
+        }
+    }
+
+    // --- Teleport Galaxy: appears once when the boss falls to <=25%
+    // HP. Single-use — collection consumes it permanently. ---
+    if (rewardsLive &&
+        m_unlocks.IsUnlocked(SessionReward::TeleportGalaxy) &&
+        !m_bossGalaxySpawned && m_boss.IsAlive() &&
+        m_boss.HealthFraction() <= GALAXY_HP_THRESHOLD)
+    {
+        m_bossGalaxySpawned = true;
+        Vector2 pos;
+        if (TryFindGalaxySpawnPos(pos))
+        {
+            m_bossGalaxies.emplace_back(pos);
+        }
+        // No valid spot: the one-shot is still spent — same consume-once
+        // semantics as every other reward trigger.
+    }
+
+    for (auto it = m_bossGalaxies.begin(); it != m_bossGalaxies.end(); )
+    {
+        it->Update(dt);
+        if (it->Overlaps(m_player.m_position, SHIP_COLLISION_RADIUS))
+        {
+            CollectTeleportGalaxy();
+            it = m_bossGalaxies.erase(it);
+            continue;
+        }
+        ++it;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// ApplyMagnetPull — repositions one collectible stone toward the player.
+// Accelerating reel-in (Subway-Surfers style visible flight); inside the
+// snap distance the stone lands exactly on the ship so the caller's
+// normal Overlaps check collects it the same frame — no tunneling, no
+// double collection, and each stone still redeems through its own
+// existing collection path (heal/charge/boost + sound + FX).
+// ----------------------------------------------------------------------------
+void Game::ApplyMagnetPull(Vector2& stonePos, float dt) const
+{
+    const float dx = m_player.m_position.x - stonePos.x;
+    const float dy = m_player.m_position.y - stonePos.y;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    if (dist <= MAGNET_PULL_SNAP_DIST)
+    {
+        stonePos = m_player.m_position;
+        return;
+    }
+    const float speed = std::min(dist * 8.0f, MAGNET_PULL_MAX_SPEED);
+    const float step = speed * dt;
+    const float s = (step >= dist) ? 1.0f : step / dist;
+    stonePos.x += dx * s;
+    stonePos.y += dy * s;
+}
+
+// ----------------------------------------------------------------------------
+// TryFindGalaxySpawnPos — safe in-view spawn for the Teleport Galaxy.
+// Same sampling rules as the stone spawner (visible rect, minimum player
+// distance, galaxy-center keep-out) plus two boss-fight keep-outs: clear
+// of the protected zone and of every live combatant.
+// ----------------------------------------------------------------------------
+bool Game::TryFindGalaxySpawnPos(Vector2& outPos) const
+{
+    const float halfViewW = (m_screenWidth * 0.5f) / m_camera.zoom;
+    const float halfViewH = (m_screenHeight * 0.5f) / m_camera.zoom;
+
+    const float minX = m_camera.target.x - halfViewW;
+    const float maxX = m_camera.target.x + halfViewW;
+    const float minY = m_camera.target.y - halfViewH;
+    const float maxY = m_camera.target.y + halfViewH;
+    if (maxX <= minX || maxY <= minY)
+    {
+        return false;
+    }
+
+    const float minPlayerSq = GALAXY_SPAWN_MIN_PLAYER * GALAXY_SPAWN_MIN_PLAYER;
+    const float bossClearSq = GALAXY_BOSS_SPAWN_CLEAR * GALAXY_BOSS_SPAWN_CLEAR;
+    const float enemyClearSq = 260.0f * 260.0f;
+
+    // Live combatant positions the galaxy must not sit on.
+    std::vector<Vector2> hostiles;
+    for (const W3EnemySlot& s : m_bossRoster)
+    {
+        if (s.state != 1) continue;
+        if (s.t1 && !s.t1->IsDestroyed())      hostiles.push_back(s.t1->position);
+        else if (s.t2 && !s.t2->IsDestroyed()) hostiles.push_back(s.t2->position);
+    }
+    if (!m_bomber.IsDestroyed()) hostiles.push_back(m_bomber.position);
+
+    for (int attempt = 0; attempt < 60; ++attempt)
+    {
+        const float rx = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float ry = static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
+        const float x = minX + rx * (maxX - minX);
+        const float y = minY + ry * (maxY - minY);
+
+        const float pdx = x - m_player.m_position.x;
+        const float pdy = y - m_player.m_position.y;
+        if (pdx * pdx + pdy * pdy < minPlayerSq) continue;
+
+        const float bdx = x - m_boss.m_position.x;
+        const float bdy = y - m_boss.m_position.y;
+        if (bdx * bdx + bdy * bdy < bossClearSq) continue;
+
+        bool blocked = false;
+        for (const Vector2& h : hostiles)
+        {
+            const float hx = x - h.x, hy = y - h.y;
+            if (hx * hx + hy * hy < enemyClearSq) { blocked = true; break; }
+        }
+        if (blocked) continue;
+
+        float gx, gy;
+        if (GalaxyField::GalaxyCenterNear(x, y, GALAXY_ENTITY_CLEAR, gx, gy))
+        {
+            continue;
+        }
+
+        outPos = { x, y };
+        return true;
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------------------
+// TryFindGalaxyTeleportDestination — resolves the far-side teleport.
+// The intended target is the player's position reflected through the
+// boss's center (point symmetry -> opposite side). The exact reflection
+// is tried first; failing that, jittered candidates on expanding rings
+// preserve the same side while dodging hazards. Returns false only when
+// nothing safe exists — the caller then cancels safely (player stays).
+// ----------------------------------------------------------------------------
+bool Game::TryFindGalaxyTeleportDestination(Vector2& outPos) const
+{
+    const Vector2& bossPos = m_boss.m_position;
+    const Vector2 base = {
+        bossPos.x + (bossPos.x - m_player.m_position.x),
+        bossPos.y + (bossPos.y - m_player.m_position.y) };
+
+    const float zoneClear = Boss::BOSS_ZONE_RADIUS +
+                            SHIP_COLLISION_RADIUS + GALAXY_TELEPORT_ZONE_CLEAR;
+    const float zoneClearSq = zoneClear * zoneClear;
+
+    auto valid = [&](const Vector2& pos) -> bool
+    {
+        // Never land inside the boss's protected zone.
+        const float bdx = pos.x - bossPos.x;
+        const float bdy = pos.y - bossPos.y;
+        if (bdx * bdx + bdy * bdy < zoneClearSq) return false;
+
+        // Galaxy centers are portals — landing on one re-triggers travel.
+        float gx, gy;
+        if (GalaxyField::GalaxyCenterNear(pos.x, pos.y,
+                                          GALAXY_DEST_CLEAR, gx, gy))
+        {
+            return false;
+        }
+
+        // Asteroids (field rocks AND meteors).
+        for (const Asteroid& a : m_asteroids)
+        {
+            if (a.IsDestroyed()) continue;
+            const float reach = a.collisionRadius + SHIP_COLLISION_RADIUS +
+                                TRANSPORT_CLEARANCE;
+            const float adx = pos.x - a.position.x;
+            const float ady = pos.y - a.position.y;
+            if (adx * adx + ady * ady < reach * reach) return false;
+        }
+
+        // Live boss-fight enemies: roster members + the Type 3 bomber.
+        const float enemyClearSq = TRANSPORT_CLEARANCE * TRANSPORT_CLEARANCE;
+        auto nearSlot = [&](const W3EnemySlot& s) -> bool
+        {
+            if (s.state != 1) return false;
+            Vector2 p{ 0.0f, 0.0f };
+            bool live = false;
+            if (s.t1 && !s.t1->IsDestroyed())      { p = s.t1->position; live = true; }
+            else if (s.t2 && !s.t2->IsDestroyed()) { p = s.t2->position; live = true; }
+            if (!live) return false;
+            const float edx = pos.x - p.x;
+            const float edy = pos.y - p.y;
+            return edx * edx + edy * edy < enemyClearSq;
+        };
+        for (const W3EnemySlot& s : m_bossRoster)
+        {
+            if (nearSlot(s)) return false;
+        }
+        if (!m_bomber.IsDestroyed())
+        {
+            const float edx = pos.x - m_bomber.position.x;
+            const float edy = pos.y - m_bomber.position.y;
+            if (edx * edx + edy * edy < enemyClearSq) return false;
+        }
+
+        // World bounds sanity clamp (infinite world — effectively a no-op).
+        if (std::fabs(pos.x) > WORLD_EXTENT - 100.0f ||
+            std::fabs(pos.y) > WORLD_EXTENT - 100.0f)
+        {
+            return false;
+        }
+        return true;
+    };
+
+    // Exact reflection first — the pure opposite-side landing.
+    if (valid(base))
+    {
+        outPos = base;
+        return true;
+    }
+
+    // Expanding jitter rings around the reflection point.
+    for (int i = 0; i < GALAXY_TELEPORT_MAX_ATTEMPTS; ++i)
+    {
+        const float t = static_cast<float>(i) /
+                        static_cast<float>(GALAXY_TELEPORT_MAX_ATTEMPTS - 1);
+        const float radius = 60.0f +
+            (GALAXY_TELEPORT_JITTER_MAX - 60.0f) * t;
+        const float angle = static_cast<float>(GetRandomValue(0, 628)) / 100.0f;
+        const Vector2 pos = {
+            base.x + std::cos(angle) * radius,
+            base.y + std::sin(angle) * radius };
+        if (valid(pos))
+        {
+            outPos = pos;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------------------
+// CollectTeleportGalaxy — consumes the pickup and relocates the player to
+// the boss's far side. Reuses the exact black-hole portal relocation
+// package: position + camera snap, respawn materialization FX + sting,
+// engine restart, and the cosmic gathering layer — every gameplay state
+// (health, weapons, abilities, energy) is preserved.
+// ----------------------------------------------------------------------------
+void Game::CollectTeleportGalaxy()
+{
+    Vector2 destination;
+    if (!TryFindGalaxyTeleportDestination(destination))
+    {
+        return; // safe cancel — the galaxy is still consumed
+    }
+
+    m_player.m_position = destination;
+    m_camera.target     = destination;
+    m_player.ArmRespawnFX();
+    m_player.PlayRespawnSound();
+    m_player.StopEngineSound();
+    m_player.StartEngineSound();
+
+    // 1s full-screen white flash over the transition — same ease-out
+    // envelope as the black-hole flash, drawn above world + HUD.
+    m_galaxyFlashTimer = GALAXY_FLASH_DURATION;
+
+    // Arm the cosmic gathering layer on top of the materialization.
+    m_cosmicGatherTimer = COSMIC_GATHER_DURATION;
+    m_cosmicMotes.clear();
+}
+
 void Game::UpdateHealingStones(float dt)
 {
     // While the player is dead the whole system freezes: no spawning,
@@ -1778,7 +2166,15 @@ void Game::UpdateHealingStones(float dt)
     {
         it->Update(dt);
 
-        if (it->IsExpired())
+        // Magnet Stone effect (Final Round): while active, every
+        // collectible stone is reeled toward the player regardless of
+        // distance — it keeps animating but cannot expire mid-flight,
+        // and the normal Overlaps check below redeems it on arrival.
+        if (m_magnetTimer > 0.0f)
+        {
+            ApplyMagnetPull(it->position, dt);
+        }
+        else if (it->IsExpired())
         {
             it = m_healingStones.erase(it);
             continue;
@@ -1949,6 +2345,21 @@ void Game::Draw()
 
     // Wave-4 stones (Damage Booster + Energy pickups)
     for (const Wave4Stone& stone : m_w4Stones)
+    {
+        stone.Draw();
+    }
+
+    // Wave-5 completion rewards: the Teleport Galaxy renders through the
+    // background's own galaxy sprite (identical to procedural galaxies)
+    // with a slow pickup pulse; the Magnet Stone draws its keyed sprite.
+    for (const TeleportGalaxy& galaxy : m_bossGalaxies)
+    {
+        const float pulse = 1.0f + 0.06f *
+            std::sin(galaxy.animTimer * 2.2f);
+        m_background.DrawGalaxySprite(galaxy.position,
+                                      TELEPORT_GALAXY_SIZE * pulse);
+    }
+    for (const MagnetStone& stone : m_magnetStones)
     {
         stone.Draw();
     }
@@ -2193,17 +2604,9 @@ void Game::Draw()
     // --------------------------------------------------------------------
     // 2. Screen Space (HUD / UI Outside Camera Mode)
     // --------------------------------------------------------------------
-    DrawText("SPACEWAR", 20, 20, 20, RAYWHITE);
-    DrawFPS(m_screenWidth - 100, 20);
-
-    // Title banner: centered near the top of the window (screen space)
-    {
-        constexpr const char* titleText = "SPACEWAR - Work in progress";
-        constexpr int titleFontSize = 28;
-        const int titleWidth = MeasureText(titleText, titleFontSize);
-        DrawText(titleText, (m_screenWidth - titleWidth) / 2, 18,
-                 titleFontSize, GOLD);
-    }
+    // Title logo: kit pixel font, HUD yellow.
+    constexpr Color HUD_YELLOW = { 255, 215, 80, 255 };
+    DrawPixelText("SPACEWAR", 20, 20, 2, HUD_YELLOW);
 
     // Wave introduction: centered "WAVE n" — Wave 1 shows it during its
     // announcement stage, Wave 2 during its preparation hold. Each intro
@@ -2284,154 +2687,71 @@ void Game::Draw()
                  noticeFontSize, GOLD);
     }
 
-    // HUD: score + continuous game playtime + per-type kill counters
-    // (top-right). The timer sits directly below the score in MM:SS —
-    // hidden during the intro, then visible for the rest of the run.
-    DrawText(TextFormat("SCORE: %06d", m_score), m_screenWidth - 170, 116, 18, YELLOW);
-    if (m_wave1Stage != WaveStage::Announcement)
-    {
-        const int totalSec = static_cast<int>(m_gameTimer);
-        DrawText(TextFormat("%02d:%02d", totalSec / 60, totalSec % 60),
-                 m_screenWidth - 170, 140, 14, LIGHTGRAY);
-    }
-    DrawText(TextFormat("T1: %d", m_t1Kills), m_screenWidth - 170, 164, 14, LIGHTGRAY);
-    DrawText(TextFormat("T2: %d", m_t2Kills), m_screenWidth - 170, 184, 14, LIGHTGRAY);
+    // --------------------------------------------------------------------
+    // HUD — bottom-right stack (Starship Hull kit)
+    //   SCORE readout, then the player health bar, then the compact
+    //   acceleration meter directly below (all drawn by Player).
+    // --------------------------------------------------------------------
+    constexpr Color HUD_TXT = { 255, 215, 80, 255 };
 
-    // Wave-3 testing HUD: genuine-kill counters + mini-wave progress.
-    // Every number reads the same flags/counters the wave-completion
-    // logic uses — genuine player-projectile kills only (collision
-    // deaths never reach these), T3 counts only post-ten final kills,
-    // and the mini-wave index advances solely through the 2-2-3-3
-    // controller. Discreet single-line entries under the wave counters.
-    if (m_wave3Stage == Wave3Stage::Active)
-    {
-        const int t3Done = (m_w3T3EnvDefeated ? 1 : 0) +
-                           (m_w3T3TgtDefeated ? 1 : 0);
-        const int miniWaveShown = m_w3MiniWave < 4 ? m_w3MiniWave + 1 : 4;
-        DrawText(TextFormat("W3 T1: %d / 5",  m_w3T1Kills), m_screenWidth - 170, 204, 14, LIGHTGRAY);
-        DrawText(TextFormat("W3 T2: %d / 5",  m_w3T2Kills), m_screenWidth - 170, 222, 14, LIGHTGRAY);
-        DrawText(TextFormat("W3 T3: %d / 2",  t3Done),       m_screenWidth - 170, 240, 14, LIGHTGRAY);
-        DrawText(TextFormat("W3 MW: %d / 4",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
-        DrawText(TextFormat("W3 TOT: %d / 10", m_w3T1Kills + m_w3T2Kills),
-                 m_screenWidth - 170, 276, 14, LIGHTGRAY);
-    }
+    // SCORE readout: top-centre, above the boss health bar's reserved
+    // space below it.
+    const char* scoreText = TextFormat("SCORE %06d", m_score);
+    DrawPixelText(scoreText,
+                  (m_screenWidth - PixelTextWidth(scoreText, 2)) / 2,
+                  16, 2, HUD_TXT);
 
-    // Wave-4 testing HUD: same genuine-kill counters under the wave's own
-    // label (two Type 3 bombers — counts 0/2).
-    if (m_wave4Stage == Wave4Stage::Active)
-    {
-        const int miniWaveShown = m_w4MiniWave < 4 ? m_w4MiniWave + 1 : 4;
-        DrawText(TextFormat("W4 T1: %d / 6",  m_w4T1Kills), m_screenWidth - 170, 204, 14, LIGHTGRAY);
-        DrawText(TextFormat("W4 T2: %d / 6",  m_w4T2Kills), m_screenWidth - 170, 222, 14, LIGHTGRAY);
-        const int t3Done = (m_w4T3Defeated ? 1 : 0) + (m_w4T3bDefeated ? 1 : 0);
-        DrawText(TextFormat("W4 T3: %d / 2",  t3Done),
-                 m_screenWidth - 170, 240, 14, LIGHTGRAY);
-        DrawText(TextFormat("W4 MW: %d / 4",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
-        DrawText(TextFormat("W4 TOT: %d / 12", m_w4T1Kills + m_w4T2Kills),
-                 m_screenWidth - 170, 276, 14, LIGHTGRAY);
-    }
+    // Player health bar + acceleration meter — bottom-right column.
+    m_player.DrawHealthBar();
+    m_player.DrawEnergyBar();
 
-    // Damage Booster + Energy Wave HUD: the stone systems stay live in
-    // Wave 5 and the Final Round, so their bars and indicators must too —
-    // same widgets, same screen position, gated on the same stages as
-    // UpdateWave4Stones.
-    if (m_wave4Stage == Wave4Stage::Active ||
-        m_wave5Stage == Wave5Stage::Active ||
-        m_finalRoundStage == FinalRoundStage::Intro ||
-        m_finalRoundStage == FinalRoundStage::Active)
-    {
-        // Energy Wave charge bar: fills one segment per collected stone,
-        // glows gold and announces READY at 10/10. The bar never
-        // auto-fires — Q is the only activation.
-        const int barX = m_screenWidth - 170;
-        DrawText(TextFormat("ENERGY WAVE: %d/%d", m_energyWaveCharge,
-                            W4_ENERGY_MAX_CHARGE),
-                 barX, 294, 14,
-                 m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE ? GOLD : LIGHTGRAY);
-        DrawRectangle(barX, 312, 120, 8, Color{ 30, 30, 40, 255 });
-        const int fillW = static_cast<int>(120.0f *
-            (static_cast<float>(m_energyWaveCharge) /
-             static_cast<float>(W4_ENERGY_MAX_CHARGE)));
-        DrawRectangle(barX, 312, fillW, 8,
-                      m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE
-                          ? GOLD : Color{ 90, 170, 255, 255 });
-        if (m_energyWaveCharge >= W4_ENERGY_MAX_CHARGE)
-        {
-            DrawText("ENERGY WAVE READY", barX, 326, 14, GOLD);
-        }
-        if (m_damageBoostTimer > 0.0f)
-        {
-            DrawText(TextFormat("DMG x2  %.0fs", m_damageBoostTimer),
-                     barX, 344, 14, ORANGE);
-        }
-    }
+    // Energy Wave segmented charge — bottom-left, only once the
+    // Wave-4 session unlock is held (nothing drawn before that).
+    DrawEnergyWaveHud();
 
-    // Wave-5 testing HUD: same genuine-kill counters under the wave's own
-    // label (single Type 3 bomber — counts 0/1; six mini-waves).
-    if (m_wave5Stage == Wave5Stage::Active)
-    {
-        const int miniWaveShown = m_w5MiniWave < 6 ? m_w5MiniWave + 1 : 6;
-        DrawText(TextFormat("W5 T1: %d / 8",  m_w5T1Kills), m_screenWidth - 170, 204, 14, LIGHTGRAY);
-        DrawText(TextFormat("W5 T2: %d / 8",  m_w5T2Kills), m_screenWidth - 170, 222, 14, LIGHTGRAY);
-        DrawText(TextFormat("W5 T3: %d / 1",  m_w5T3Defeated ? 1 : 0),
-                 m_screenWidth - 170, 240, 14, LIGHTGRAY);
-        DrawText(TextFormat("W5 MW: %d / 6",  miniWaveShown),m_screenWidth - 170, 258, 14, LIGHTGRAY);
-        DrawText(TextFormat("W5 TOT: %d / 16", m_w5T1Kills + m_w5T2Kills),
-                 m_screenWidth - 170, 276, 14, LIGHTGRAY);
-    }
+    // Pause button — extreme top-right corner, with the ability/status
+    // icon column directly beneath it.
+    DrawPauseIcon();
+    DrawHudIconColumn();
 
-    // Final Round HUD: one top-centre HP bar with numeric HP (colour
-    // shifts as health falls) plus the side "xN" hit counter. Visible
-    // for the whole fight including the death sequence.
+    // Blinking alarm icon — critical health / Bomb Apocalypse only.
+    DrawAlarmIcon();
+
+    // 3-Life HUD: heart icons — visible in every stage including the
+    // Final Boss; a lost heart blinks briefly before staying dark.
+    DrawLifeHearts();
+
+    // Weapon selector column under the hearts (left side).
+    DrawWeaponColumn();
+
+    // Final Boss health bar: top-centre, only while the Final Round
+    // encounter is live (intro, active fight, or death sequence).
     if (m_finalRoundStage == FinalRoundStage::Intro ||
         m_finalRoundStage == FinalRoundStage::Active ||
         m_finalRoundStage == FinalRoundStage::Defeat)
     {
         m_boss.DrawHealthBar(m_screenWidth);
-        m_boss.DrawHitCounter(m_screenWidth, m_screenHeight);
     }
 
-    // HUD: player health bar (fixed screen position, drawn by Player)
-    m_player.DrawHealthBar();
-    m_player.DrawEnergyBar();
-
-    // HUD: controls guide (update this list when bindings change)
-    DrawText("CONTROLS", 20, 260, 18, RAYWHITE);
-    DrawText("Mouse             - Move & aim",               20, 286, 14, GRAY);
-    DrawText("Left Click        - Toggle Shooting",          20, 304, 14, GRAY);
-    DrawText("Left Double-Click - Activate Acceleration",    20, 322, 14, GRAY);
-    DrawText("Space             - Accelerate (energy)",      20, 340, 14, GRAY);
-    DrawText("F1                - Debug damage (temporary)",20, 358, 14, GRAY);
-    if (m_player.m_isDead)
+    // Pause overlay — drawn above the HUD while m_paused.
+    if (m_paused)
     {
-        DrawText("R                - Respawn (temporary)",   20, 376, 14, YELLOW);
+        DrawPausedOverlay();
     }
 
-    // Enemy Type 1 forms + Type 2 runtime toggles + live state
-    DrawText("1                 - Toggle Fighter (Type 1)", 20, 394, 14, GRAY);
-    DrawText(TextFormat("Fighter: %s", m_enemy1Enabled ? "ENABLED" : "DISABLED"),
-             20, 410, 14, m_enemy1Enabled ? GREEN : RED);
-    DrawText("7                 - Toggle Frigate (Type 1)", 20, 428, 14, GRAY);
-    DrawText(TextFormat("Frigate: %s", m_frigateEnabled ? "ENABLED" : "DISABLED"),
-             20, 444, 14, m_frigateEnabled ? GREEN : RED);
-    DrawText("8                 - Toggle Torpedo (Type 1)", 20, 462, 14, GRAY);
-    DrawText(TextFormat("Torpedo: %s", m_torpedoEnabled ? "ENABLED" : "DISABLED"),
-             20, 478, 14, m_torpedoEnabled ? GREEN : RED);
-    DrawText("2                 - Toggle Torpedo (Type 2)", 20, 496, 14, GRAY);
-    DrawText(TextFormat("Type 2 Torpedo: %s", m_enemy2Enabled ? "ENABLED" : "DISABLED"),
-             20, 512, 14, m_enemy2Enabled ? GREEN : RED);
-    DrawText("9                 - Toggle Frigate (Type 2)", 20, 530, 14, GRAY);
-    DrawText(TextFormat("T2 Frigate: %s", m_enemy2FrigateEnabled ? "ENABLED" : "DISABLED"),
-             20, 546, 14, m_enemy2FrigateEnabled ? GREEN : RED);
-    DrawText("0                 - Toggle Fighter (Type 2)", 20, 564, 14, GRAY);
-    DrawText(TextFormat("T2 Fighter: %s", m_enemy2FighterEnabled ? "ENABLED" : "DISABLED"),
-             20, 580, 14, m_enemy2FighterEnabled ? GREEN : RED);
-    DrawText("E                 - Front + Side Shield",      20, 598, 14, GRAY);
-    DrawText("3                 - AutoCannon",              20, 616, 14, GRAY);
-    DrawText("4                 - BigSpaceGun",             20, 634, 14, GRAY);
-    DrawText("5                 - Rocket",                  20, 652, 14, GRAY);
-    DrawText("6                 - Zapper",                  20, 670, 14, GRAY);
-    DrawText("F10               - Developer Menu",         20, 688, 14, GRAY);
+    // Auto-respawn countdown: simple placeholder 3-2-1 during the
+    // final RESPAWN_COUNTDOWN_SECONDS of the 5s death delay.
+    DrawRespawnCountdown();
+
+    // Game Over overlay: frozen world + centered result readout.
+    if (m_gameOver)
+    {
+        DrawGameOver();
+    }
+
+    // (The old CONTROLS legend and enemy enable-state readouts were
+    // retired with the cockpit HUD — weapon/ability state now lives in
+    // the panels above, and key help belongs to the Testing Menu.)
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
@@ -2459,6 +2779,9 @@ void Game::Draw()
     // Black-hole contact flash: full-screen, drawn last so it covers
     // world + HUD for exactly its 1s lifetime.
     DrawBlackHoleFlash();
+
+    // Galaxy-collect flash: same full-screen slot, pure white.
+    DrawGalaxyFlash();
 
     // Developer testing menu panel (F10) — drawn over the frozen scene.
     if (m_devMenuOpen)
@@ -4392,8 +4715,17 @@ void Game::UpdateWave1(float dt)
                                      BOMBER_SPAWN_ASTEROID_CLEARANCE))
             {
                 m_wave1Stage = WaveStage::Fighter;
-                m_gameTimerRunning = true; // continuous playtime starts with gameplay
-                m_gameTimer = 0.0f;
+                // The run-wide playtimer arms ONCE — on the first
+                // gameplay frame of a fresh run. A Wave-1 death restart
+                // re-enters this transition with the clock already
+                // running, so it must NOT be zeroed again.
+                if (!m_gameTimerRunning)
+                {
+                    m_gameTimerRunning = true;
+                    m_gameTimer = 0.0f;
+                }
+                // Level-start snapshot for the 3-Life restart rule.
+                m_levelStartScore = m_score;
                 m_enemy1Enabled = true;
                 m_testEnemy.RespawnAt(pos);   // full health, fresh AI state
                 m_bomber.SetWaveBehavior(1); // camera-bounded + 6s bombs
@@ -4497,6 +4829,9 @@ void Game::UpdateWave2(float dt)
             m_wave2Stage = Wave2Stage::Prep;
             m_waveNumber = 2;              // intro text reads "WAVE 2"
             m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            // 3-Life snapshot: Wave 2's start score — a death here
+            // discards only Wave-2 earnings on restart.
+            m_levelStartScore = m_score;
         }
         break;
 
@@ -4621,6 +4956,7 @@ void Game::UpdateWave3(float dt)
             m_wave3Stage = Wave3Stage::Prep;
             m_waveNumber = 3;                  // intro text reads "WAVE 3"
             m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            m_levelStartScore = m_score;
             BuildW3Roster();
         }
         break;
@@ -5288,7 +5624,14 @@ void Game::UpdateWave4Stones(float dt)
     {
         it->Update(dt);
 
-        if (it->IsExpired())
+        // Magnet Stone effect (Final Round): same reel-in as healing
+        // stones — attracted stones cannot expire mid-flight and are
+        // redeemed by the normal Overlaps path below on arrival.
+        if (m_magnetTimer > 0.0f)
+        {
+            ApplyMagnetPull(it->position, dt);
+        }
+        else if (it->IsExpired())
         {
             it = m_w4Stones.erase(it);
             continue;
@@ -5557,6 +5900,7 @@ void Game::UpdateWave4(float dt)
             m_wave4Stage = Wave4Stage::Prep;
             m_waveNumber = 4;                  // intro text reads "WAVE 4"
             m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            m_levelStartScore = m_score;
             // Wave-4 session rewards: E Shield, Acceleration Bar, and
             // Rocket (Weapon 5) must all be usable for the whole wave no
             // matter how it was entered — normal progression or a
@@ -5672,6 +6016,7 @@ void Game::UpdateWave5(float dt)
             m_wave5Stage = Wave5Stage::Prep;
             m_waveNumber = 5;                  // intro text reads "WAVE 5"
             m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            m_levelStartScore = m_score;
             BuildW5Roster();
         }
         break;
@@ -5727,8 +6072,10 @@ void Game::UpdateWave5(float dt)
             m_orbitSplashCooldown = 0.0f;
 
             // Final Round: Wave 5's genuine completion arms the boss
-            // battle. The sandbox roster is parked and the boss begins
-            // its entrance on the next update.
+            // battle AND unlocks its two redeem rewards — the Teleport
+            // Galaxy and the Magnet Stone are Final-Round-only pickups.
+            m_unlocks.Unlock(SessionReward::TeleportGalaxy);
+            m_unlocks.Unlock(SessionReward::MagnetStone);
             m_finalRoundStage = FinalRoundStage::Intro;
             m_finalRoundTimer = 0.0f;
             PrepareFinalRound();
@@ -5818,9 +6165,22 @@ void Game::PrepareFinalRound()
     m_energyWaveCharging = false;
     m_energyWaveChargeRadius = 0.0f;
 
+    // Wave-5 completion rewards: fresh state each battle — the galaxy
+    // may spawn once at <=25% boss HP, the magnet runs its own 20s cycle.
+    m_bossGalaxies.clear();
+    m_bossGalaxySpawned = false;
+    m_magnetStones.clear();
+    m_magnetStoneSpawnTimer = MAGNET_STONE_SPAWN_INTERVAL;
+    m_magnetTimer = 0.0f;
+
     // Boss entrance above the player's position; it flies in during Intro.
     m_boss.Init({ m_player.m_position.x, m_player.m_position.y - 380.0f });
     m_bossContactCooldown = 0.0f;
+
+    // 3-Life snapshot: the boss fight's start score — a boss-fight death
+    // preserves score anyway, but the snapshot keeps the invariant that
+    // every level has one (e.g. a later dev jump reads it too).
+    m_levelStartScore = m_score;
 
     // Audio: entrance cue fires once here; shield edge starts armed so
     // the first depletion/restore transitions are detected cleanly.
@@ -5868,8 +6228,11 @@ void Game::UpdateFinalRound(float dt)
     {
         // Low-health protection: suppressed/prep holds freeze the boss's
         // movement AND its volley queue — it cannot approach or attack.
-        // Already-queued volleys stay queued and fire on release.
-        const bool bossLive = !m_enemiesSuppressed && m_respawnPrepTimer <= 0.0f;
+        // Player death holds it the same way (enemies never attack a dead
+        // player); queued volleys stay queued and fire on release.
+        const bool bossLive = !m_enemiesSuppressed &&
+                              m_respawnPrepTimer <= 0.0f &&
+                              !m_player.m_isDead;
         if (bossLive)
         {
             m_boss.UpdateCombat(dt, m_player.m_position);
@@ -5953,6 +6316,13 @@ void Game::UpdateFinalRound(float dt)
             m_bombs.clear();
             m_pendingShots.clear();
 
+            // Battle rewards retire with the fight: an uncollected galaxy
+            // or magnet stone cannot linger into the death sequence, and
+            // the attraction effect ends immediately.
+            m_bossGalaxies.clear();
+            m_magnetStones.clear();
+            m_magnetTimer = 0.0f;
+
             PlayBossDeathSound(); // synced with the death strip start
         }
         break;
@@ -5964,6 +6334,9 @@ void Game::UpdateFinalRound(float dt)
         if (m_finalRoundTimer >= Boss::DEATH_DURATION + 0.5f)
         {
             m_finalRoundStage = FinalRoundStage::Complete;
+            // Victory ends the run — record the final score/time if it
+            // beats the stored best (no-op otherwise).
+            m_highScore.SubmitRun(m_score, m_gameTimer);
         }
         break;
 
@@ -6564,14 +6937,14 @@ void Game::UpdateTimeSlow(float dt)
         lateGameLive &&
         !m_player.m_isDead && m_orbitSplashTimer <= 0.0f &&
         m_respawnPrepTimer <= 0.0f && m_transportTimer <= 0.0f &&
-        IsKeyPressed(KEY_A))
+        IsKeyPressed(KEY_T))
     {
         m_timeSlowTimer = W5_TIMESLOW_DURATION;
     }
 }
 
 // ----------------------------------------------------------------------------
-// UpdateOrbitSplash — redeem-ability state machine (O key)
+// UpdateOrbitSplash — redeem-ability state machine (SPACE key)
 // Activation mirrors Time Slow's rules: live Wave-5 gameplay only, silent
 // rejection on cooldown/conflict, never during intros/transitions/death.
 // While active the player spins (Player::m_orbitSplashMode) and this timer
@@ -6665,7 +7038,7 @@ void Game::UpdateOrbitSplash(float dt)
         lateGameLive &&
         !m_player.m_isDead && m_timeSlowTimer <= 0.0f &&
         m_respawnPrepTimer <= 0.0f && m_transportTimer <= 0.0f &&
-        IsKeyPressed(KEY_O))
+        IsKeyPressed(KEY_SPACE))
     {
         m_orbitSplashTimer = ORBIT_SPLASH_DURATION;
         m_orbitSplashFireTimer = 0.0f; // first volley fires immediately
@@ -6939,8 +7312,30 @@ void Game::UpdateDevMenu()
     }
 }
 
-void Game::DevJumpToWave(int wave)
+void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
 {
+    // freshRun (Testing Menu only): a wave launch starts a fresh 3-life
+    // run — lives restored, Game Over cleared, a dead player revived.
+    // The life-loss restart path passes false so lives carry over.
+    if (freshRun)
+    {
+        m_lives = STARTING_LIVES;
+        m_gameOver = false;
+        m_lifeAnimIndex = -1;
+        m_lifeAnimTimer = 0.0f;
+        // A Testing-Menu launch is an independent run: score and the
+        // run-wide playtimer both start at zero. Non-gameplay stages
+        // (Wave-1 announcement, Final Round intro) are excluded by the
+        // timer's stage gate, so arming it here is safe for every wave.
+        m_score = 0;
+        m_gameTimer = 0.0f;
+        m_gameTimerRunning = true;
+        if (m_player.m_isDead)
+        {
+            m_player.Respawn(m_camera);
+        }
+    }
+
     // --- Transient combat: nothing in flight, queued, or exploding ---
     m_bullets.clear();
     m_enemyProjectiles.clear();
@@ -6970,8 +7365,9 @@ void Game::DevJumpToWave(int wave)
     m_bomber.Destroy();          m_bomber2.Destroy();
     m_w3Roster.clear();
 
-    // --- Wave-specific progress reset. Session-wide stats (score, per-type
-    // kill counters, continuous playtimer) are intentionally preserved. ---
+    // --- Wave-specific progress reset. Session-wide stats are
+    // intentionally preserved here: freshRun already zeroed score and
+    // the playtimer above; the life-loss restart keeps both running. ---
     m_t1Defeated = m_t2Defeated = m_t3Defeated = false;
     m_w2M1T1Defeated = m_w2M1T2Defeated = false;
     m_w2M2T1Defeated = m_w2M2T2Defeated = false;
@@ -7005,6 +7401,7 @@ void Game::DevJumpToWave(int wave)
     m_w4UnlockNoticeTimer = 0.0f;
     m_w4T3WasAlive = false;
     m_w4T3bWasAlive = false;
+    m_respawnTimer = 0.0f; // a wave jump/restart cancels any pending respawn
     m_w4DropWasAlive.clear();
     m_w5DropWasAlive.clear();
     m_w5T3WasAlive = false;
@@ -7023,6 +7420,14 @@ void Game::DevJumpToWave(int wave)
     m_w5ApocAnchorPos = m_player.m_position;
     m_w5ApocReactiveTimer = 0.0f;
     m_w5ApocReactiveCount = 0;
+    // Final-Boss reward leftovers: the galaxy/magnet objects and the 10s
+    // attraction timer are Final-Round state — a jump to any wave leaves
+    // none of it behind (PrepareFinalRound re-arms them for wave 6).
+    m_bossGalaxies.clear();
+    m_magnetStones.clear();
+    m_magnetTimer = 0.0f;
+    m_bossGalaxySpawned = false;
+    m_magnetStoneSpawnTimer = MAGNET_STONE_SPAWN_INTERVAL;
     m_timeSlowTimer = 0.0f;
     m_timeSlowCooldown = 0.0f;
     EndOrbitSplash();
@@ -7031,6 +7436,12 @@ void Game::DevJumpToWave(int wave)
     m_finalRoundStage = FinalRoundStage::Inactive;
     m_finalRoundTimer = 0.0f;
     m_bossContactCooldown = 0.0f;
+    // Weapon 6 is Final-Round-only: a Zapper armed during the boss fight
+    // must not survive the jump into Waves 1-5.
+    if (m_player.m_weapon == Player::WeaponType::Zapper)
+    {
+        m_player.m_weapon = Player::WeaponType::None;
+    }
 
     // Stale timers/notices: respawn clocks back to their initial values,
     // reward banners cleared, activation grace restarted, Wave-1 intro
@@ -7117,14 +7528,19 @@ void Game::DevJumpToWave(int wave)
         // unchanged: Wave-1 completion (E shield), Wave-2 completion
         // (Weapon 5 + Acceleration), Wave-4 entry (DamageStones/
         // EnergyWave + the same three), Wave-4 Active->Complete (Time
-        // Slow/Orbit Splash).
-        m_unlocks.Unlock(SessionReward::TimeSlow);
-        m_unlocks.Unlock(SessionReward::OrbitSplash);
-        m_unlocks.Unlock(SessionReward::Weapon5);
-        m_unlocks.Unlock(SessionReward::AccelerationBar);
-        m_unlocks.Unlock(SessionReward::DamageStones);
-        m_unlocks.Unlock(SessionReward::EnergyWave);
-        m_player.UnlockDirectionalShield();
+        // Slow/Orbit Splash). The life-loss restart path passes
+        // testingGrants=false — a genuine wave-5 player already holds
+        // these unlocks, so skipping the grant changes nothing.
+        if (testingGrants)
+        {
+            m_unlocks.Unlock(SessionReward::TimeSlow);
+            m_unlocks.Unlock(SessionReward::OrbitSplash);
+            m_unlocks.Unlock(SessionReward::Weapon5);
+            m_unlocks.Unlock(SessionReward::AccelerationBar);
+            m_unlocks.Unlock(SessionReward::DamageStones);
+            m_unlocks.Unlock(SessionReward::EnergyWave);
+            m_player.UnlockDirectionalShield();
+        }
         m_wave1Stage = WaveStage::Complete;
         m_wave2Stage = Wave2Stage::Complete;
         m_wave3Stage = Wave3Stage::Complete;
@@ -7136,14 +7552,20 @@ void Game::DevJumpToWave(int wave)
         // Same testing exception as Wave 5: the full late-game kit as
         // session unlocks, no wave marked genuinely completed —
         // including Acceleration and the E-key shield so the Final
-        // Round is testable standalone.
-        m_unlocks.Unlock(SessionReward::TimeSlow);
-        m_unlocks.Unlock(SessionReward::OrbitSplash);
-        m_unlocks.Unlock(SessionReward::Weapon5);
-        m_unlocks.Unlock(SessionReward::AccelerationBar);
-        m_unlocks.Unlock(SessionReward::DamageStones);
-        m_unlocks.Unlock(SessionReward::EnergyWave);
-        m_player.UnlockDirectionalShield();
+        // Round is testable standalone. testingGrants=false skips this
+        // (only the menu jump reaches wave 6 anyway).
+        if (testingGrants)
+        {
+            m_unlocks.Unlock(SessionReward::TimeSlow);
+            m_unlocks.Unlock(SessionReward::OrbitSplash);
+            m_unlocks.Unlock(SessionReward::Weapon5);
+            m_unlocks.Unlock(SessionReward::AccelerationBar);
+            m_unlocks.Unlock(SessionReward::DamageStones);
+            m_unlocks.Unlock(SessionReward::EnergyWave);
+            m_unlocks.Unlock(SessionReward::TeleportGalaxy);
+            m_unlocks.Unlock(SessionReward::MagnetStone);
+            m_player.UnlockDirectionalShield();
+        }
         m_wave1Stage = WaveStage::Complete;
         m_wave2Stage = Wave2Stage::Complete;
         m_wave3Stage = Wave3Stage::Complete;
@@ -7153,6 +7575,91 @@ void Game::DevJumpToWave(int wave)
         m_finalRoundTimer = 0.0f;
         PrepareFinalRound();
     }
+
+    // 3-Life snapshot: the jump/restart IS the chosen level's start, so
+    // its score baseline is the current run total. (The wave-6 path
+    // also snapshots inside PrepareFinalRound — same values.)
+    m_levelStartScore = m_score;
+}
+
+// ----------------------------------------------------------------------------
+// RestartCurrentLevel — the normal-level half of a life-loss respawn.
+// Re-enters ONLY the level the player died in through the same reset +
+// stage-entry path the dev jump uses: every earlier wave stays Complete,
+// later waves stay Inactive, the current wave rebuilds from its normal
+// starting state, and session unlocks are untouched. testingGrants=false
+// so no testing-only unlocks are awarded; freshRun=false so lives,
+// Game Over, and the death state are managed by the respawn flow itself.
+// The level's SCORE is then restored to its start-of-level snapshot —
+// previous levels keep their earnings, this level's are discarded. The
+// run-wide playtimer is NOT rolled back: it accumulates across the
+// whole run including deaths and level restarts.
+// ----------------------------------------------------------------------------
+void Game::RestartCurrentLevel()
+{
+    int level = 5; // fallback: live Final Round stages are handled by
+                   // PerformRespawn's boss branch and never reach here
+    if (m_wave1Stage != WaveStage::Complete)
+    {
+        level = 1;
+    }
+    else if (m_wave2Stage != Wave2Stage::Complete)
+    {
+        level = 2;
+    }
+    else if (m_wave3Stage != Wave3Stage::Complete)
+    {
+        level = 3;
+    }
+    else if (m_wave4Stage != Wave4Stage::Complete)
+    {
+        level = 4;
+    }
+    else if (m_wave5Stage != Wave5Stage::Complete)
+    {
+        level = 5;
+    }
+
+    // Capture the level-start baseline BEFORE the jump — DevJumpToWave
+    // re-snapshots at its end, and the restarted level's baseline must
+    // remain the ORIGINAL level start (a second death discards to it
+    // again, not to the first death's totals).
+    const int savedScore = m_levelStartScore;
+
+    DevJumpToWave(level, false, false);
+
+    // Discard only THIS level's score: it returns to its start-of-level
+    // snapshot, and the snapshot itself is restored so repeat deaths
+    // behave identically. The playtimer keeps running untouched, and
+    // lives are untouched — they live above wave state by design.
+    m_score = savedScore;
+    m_levelStartScore = savedScore;
+}
+
+// ----------------------------------------------------------------------------
+// PerformRespawn — the 5s auto-respawn. Two paths only:
+//   Final Round (any non-Inactive stage): the fight continues EXACTLY
+//     where it was — boss HP/shield, mini-wave progress, enemy health,
+//     T3 timers, ordnance, score, and timer all preserved. Only the
+//     player resets (full health, startup weapon, respawn FX).
+//   Normal level: the current wave restarts from its beginning with
+//     only this level's score discarded — the run-wide timer continues.
+// Both paths arm the existing 3s respawn-preparation hold so enemies
+// cannot attack during the return — the same grace the old R-respawn
+// granted.
+// ----------------------------------------------------------------------------
+void Game::PerformRespawn()
+{
+    if (m_finalRoundStage != FinalRoundStage::Inactive)
+    {
+        m_player.Respawn(m_camera);
+    }
+    else
+    {
+        RestartCurrentLevel();
+        m_player.Respawn(m_camera);
+    }
+    m_respawnPrepTimer = RESPAWN_PREP_DELAY;
 }
 
 void Game::DrawDevMenu() const
@@ -8148,7 +8655,7 @@ void Game::UpdateAsteroidRain(float dt)
 }
 
 // ----------------------------------------------------------------------------
-// Galaxy transportation (T key)
+// Galaxy transportation (portal contact only — no key binding)
 // ----------------------------------------------------------------------------
 
 void Game::UpdateTransport(float dt)

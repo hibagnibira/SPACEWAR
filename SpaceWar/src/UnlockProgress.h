@@ -29,6 +29,8 @@ enum class SessionReward
     EnergyWave,           // Wave-4 unlock: Energy Stone charge + Q wave
     TimeSlow,             // Wave-4 genuine-completion unlock: A-ability
     OrbitSplash,          // Wave-4 genuine-completion unlock: O-ability
+    TeleportGalaxy,       // Wave-5 completion unlock: boss-reward galaxy
+    MagnetStone,          // Wave-5 completion unlock: pickup-radius stone
     // DirectionalShield, // (future) — migrate the E-shield unlock here
     COUNT
 };

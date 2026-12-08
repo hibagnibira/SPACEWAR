@@ -1,0 +1,32 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="Starship Hull - Starter"
+run/main_scene="res://ui/main_menu.tscn"
+config/features=PackedStringArray("4.3")
+
+[autoload]
+BevelUI="*res://addons/bevelsmith_ui/bevel_ui.gd"
+
+[bevelsmith_ui]
+config="res://ui/bevelsmith_ui_config.tres"
+
+[display]
+window/size/viewport_width=384
+window/size/viewport_height=216
+window/size/window_width_override=1536
+window/size/window_height_override=864
+window/stretch/mode="viewport"
+window/stretch/scale_mode="integer"
+
+[editor_plugins]
+enabled=PackedStringArray("res://addons/bevelsmith_ui/plugin.cfg")
+
+[gui]
+theme/custom="res://ui_kit/theme.tres"
+
+[rendering]
+textures/canvas_textures/default_texture_filter=0
+2d/snap/snap_2d_transforms_to_pixel=true
+2d/snap/snap_2d_vertices_to_pixel=true

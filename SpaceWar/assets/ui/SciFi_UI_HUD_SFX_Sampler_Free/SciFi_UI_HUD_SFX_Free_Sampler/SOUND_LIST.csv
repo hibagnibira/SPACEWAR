@@ -1,0 +1,13 @@
+file,folder,duration_s,channels,sample_rate,bit_depth
+Beep_01.wav,Beep,0.092,1,48000,24
+Beep_Double_01.wav,Beep,0.185,1,48000,24
+Confirm_01.wav,Confirm,0.775,2,48000,24
+Denied_01.wav,Deny,0.320,1,48000,24
+Holo_Open_01.wav,Holo_UI,1.110,2,48000,24
+Holo_Select_01.wav,Holo_UI,0.660,2,48000,24
+Radar_Ping_01.wav,Scan,1.380,1,48000,24
+Data_Process_01.wav,Data,0.610,1,48000,24
+Alarm_Warning_01.wav,Alarm,0.730,1,48000,24
+Door_Slide_01.wav,Servo_Mech,1.000,2,48000,24
+Charge_Up_01.wav,Energy,2.201,2,48000,24
+Whoosh_01.wav,Warp,1.575,2,48000,24

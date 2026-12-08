@@ -1,0 +1,96 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Theme" path="res://ui_kit/theme.tres" id="1_theme_tres"]
+
+[ext_resource type="Script" path="res://addons/bevelsmith_ui/screens/pause_menu.gd" id="2_pause_menu_gd"]
+
+[ext_resource type="Shader" path="res://addons/bevelsmith_ui/core/dither.gdshader" id="3_dither_gdshader"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_dim_1"]
+shader = ExtResource("3_dither_gdshader")
+shader_parameter/progress = 0.5
+shader_parameter/pixel_size = 1.0
+shader_parameter/color = Color(0.0118, 0.0118, 0.0275, 1)
+
+[node name="PauseMenu" type="Control" node_paths=PackedStringArray("default_focus")]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+process_mode = 3
+theme = ExtResource("1_theme_tres")
+script = ExtResource("2_pause_menu_gd")
+default_focus = NodePath("Center/Panel/VBox/Buttons/Resume")
+show_save = false
+show_options = true
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+material = SubResource("ShaderMaterial_dim_1")
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Panel" type="PanelContainer" parent="Center"]
+layout_mode = 2
+unique_name_in_owner = true
+
+[node name="VBox" type="VBoxContainer" parent="Center/Panel"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+unique_name_in_owner = true
+theme_type_variation = &"HeaderLabel"
+horizontal_alignment = 1
+text = "Paused"
+
+[node name="Buttons" type="VBoxContainer" parent="Center/Panel/VBox"]
+layout_mode = 2
+unique_name_in_owner = true
+theme_override_constants/separation = 4
+custom_minimum_size = Vector2(96, 0)
+
+[node name="Resume" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Resume"
+
+[node name="Save" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Save"
+
+[node name="Options" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Options"
+
+[node name="MainMenu" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Main menu"
+
+[node name="Quit" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Quit"

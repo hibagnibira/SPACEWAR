@@ -6,6 +6,7 @@
 // ============================================================================
 #include "Player.h"
 #include "UnlockProgress.h"
+#include "UiKit.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -275,7 +276,11 @@ Player::Player(Vector2 startPosition, float worldWidth, float worldHeight,
     , m_dirShieldFade(0.0f)
     , m_eShieldUnlocked(false)
     , m_sessionUnlocks(sessionUnlocks)
+    , m_weapon6Allowed(false)
+    , m_weapon2Allowed(false)
     , m_weapon(WeaponType::None) // standalone hull until a weapon key is pressed
+    , m_weaponSelectAnimSlot(-1)
+    , m_weaponSelectAnimTime(-100.0)
     , m_weaponFrame(0)
     , m_weaponTimer(0.0f)
     , m_weaponFiring(false)
@@ -645,44 +650,30 @@ void Player::Heal(float healAmount)
 // ----------------------------------------------------------------------------
 void Player::DrawHealthBar() const
 {
-    constexpr int BAR_X = 20;
-    constexpr int BAR_Y = 50;   // below the "SPACEWAR" title
-    constexpr int BAR_WIDTH = 220;
+    // Bottom-right HUD: hull-health bar sits directly below the SCORE
+    // readout in the right-edge column (see Game::Draw). Same size as
+    // before — only the anchor changed. m_health is clamped to
+    // [0, MAX], so the fraction stays in [0,1].
+    constexpr int BAR_WIDTH = 388;
     constexpr int BAR_HEIGHT = 16;
+    const int BAR_X = GetScreenWidth() - 20 - BAR_WIDTH;
+    const int BAR_Y = GetScreenHeight() - 76;
 
-    // m_health is already clamped to [0, MAX], so fraction stays in [0,1]
     const float fraction = m_health / PLAYER_MAX_HEALTH;
+    const UiKit& kit = GetUiKit();
+    DrawUiBar(static_cast<float>(BAR_X), static_cast<float>(BAR_Y),
+              static_cast<float>(BAR_WIDTH), static_cast<float>(BAR_HEIGHT),
+              fraction, kit.barFillHp, WHITE);
 
-    // Empty portion background + border
-    DrawRectangle(BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, Color{ 35, 40, 55, 255 });
-    DrawRectangleLines(BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, Color{ 90, 100, 130, 255 });
-
-    // Filled portion, colored by remaining health
-    const int fillWidth = static_cast<int>(BAR_WIDTH * fraction);
-    Color fillColor = Color{ 80, 220, 100, 255 };   // green: healthy
-    if (fraction <= 0.5f) fillColor = Color{ 240, 200, 60, 255 };  // yellow: hurt
-    if (fraction <= 0.25f) fillColor = Color{ 235, 70, 70, 255 };  // red: critical
-
-    if (fillWidth > 0)
-    {
-        DrawRectangle(BAR_X, BAR_Y, fillWidth, BAR_HEIGHT, fillColor);
-    }
-
-    // Numerical percentage next to the bar
-    // One decimal place so gradual effects (e.g. stone regeneration)
-    // are visible: integer display would sit still for ~0.9 HP of change.
-    // While critical, the readout flashes red on the irregular emergency
-    // pulse and brightens toward death — smooth alpha, no hard blinking.
-    Color pctColor = RAYWHITE;
-    if (IsCriticalHealth())
-    {
-        const float warn = EmergencyPulse();
-        const float sev = CriticalIntensity();
-        const unsigned char a = static_cast<unsigned char>(
-            120.0f + 100.0f * sev + 60.0f * warn * sev);
-        pctColor = Color{ 255, 70, 70, a };
-    }
-    DrawText(TextFormat("%.1f%%", m_health), BAR_X + BAR_WIDTH + 10, BAR_Y - 2, 16, pctColor);
+    // Numerical HP readout left of the bar — live m_health rendered as
+    // a percentage in 00.00% format (m_health is already 0-100), HUD
+    // yellow like the rest of the bottom-right HUD.
+    const char* hpText = TextFormat("%05.2f%%",
+        100.0f * m_health / PLAYER_MAX_HEALTH);
+    DrawPixelText(hpText,
+                  BAR_X - PixelTextWidth(hpText, 1) - 10,
+                  BAR_Y + (BAR_HEIGHT - 9) / 2, 1,
+                  Color{ 255, 215, 80, 255 });
 
     // Critical emergency frame: a red border around the whole bar that
     // swells with the warning pulse and severity — readable, not strobing.
@@ -709,36 +700,39 @@ void Player::DrawHealthBar() const
 // ----------------------------------------------------------------------------
 void Player::DrawEnergyBar() const
 {
-    constexpr int BAR_X = 20;
-    constexpr int BAR_Y = 78;   // below the health bar
-    constexpr int BAR_WIDTH = 220;
-    constexpr int BAR_HEIGHT = 16;
+    // Bottom-right HUD: compact acceleration energy meter directly
+    // below the health bar in the same right-edge column. The bar is
+    // the ship's acceleration energy (0..ENERGY_MAX), NOT a cooldown:
+    // it refills over time, drains while boosting, and must be full to
+    // activate. State is shown by the fill brightening while boosting
+    // and the READY hint at full charge.
+    constexpr int BAR_WIDTH = 152;
+    constexpr int BAR_HEIGHT = 10;
+    const int BAR_X = GetScreenWidth() - 20 - BAR_WIDTH;
+    const int BAR_Y = GetScreenHeight() - 48;
+
+    constexpr Color LABEL = { 255, 215, 80, 255 };
+    const char* label = "ACCEL";
+    DrawPixelText(label, BAR_X - PixelTextWidth(label, 1) - 8,
+                  BAR_Y - 1, 1, LABEL);
 
     const float fraction = m_energy / ENERGY_MAX; // always in [0,1]
+    const UiKit& kit = GetUiKit();
 
-    // Empty portion background + border
-    DrawRectangle(BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, Color{ 35, 40, 55, 255 });
-    DrawRectangleLines(BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, Color{ 90, 100, 130, 255 });
+    // Boosting tints the mint fill hot so the active state reads at a
+    // glance; otherwise the kit's original mint is preserved.
+    const Color fillTint = m_isAccelerating
+        ? Color{ 255, 170, 140, 255 } : WHITE;
+    DrawUiBar(static_cast<float>(BAR_X), static_cast<float>(BAR_Y),
+              static_cast<float>(BAR_WIDTH), static_cast<float>(BAR_HEIGHT),
+              fraction, kit.barFill, fillTint);
 
-    const int fillWidth = static_cast<int>(BAR_WIDTH * fraction);
-
-    // Color communicates state: blue = charging, orange = boosting,
-    // green = ready to activate
-    Color fillColor = Color{ 80, 140, 240, 255 };
-    if (m_isAccelerating)            fillColor = Color{ 255, 160, 60, 255 };
-    else if (m_energy >= ENERGY_MAX) fillColor = Color{ 80, 220, 100, 255 };
-
-    if (fillWidth > 0)
-    {
-        DrawRectangle(BAR_X, BAR_Y, fillWidth, BAR_HEIGHT, fillColor);
-    }
-
-    // Percentage + READY hint when the bar is full
-    DrawText(TextFormat("%d%%", static_cast<int>(m_energy)),
-             BAR_X + BAR_WIDTH + 10, BAR_Y - 2, 16, RAYWHITE);
+    // READY hint when the bar is full (Shift activates acceleration) —
+    // under the bar, inside the right margin.
     if (m_energy >= ENERGY_MAX)
     {
-        DrawText("READY [Space]", BAR_X, BAR_Y + BAR_HEIGHT + 4, 12, GREEN);
+        DrawPixelText("READY", BAR_X, BAR_Y + BAR_HEIGHT + 4, 1,
+                      LABEL);
     }
 }
 
@@ -978,13 +972,13 @@ void Player::Update(float dt, const Camera2D& camera)
     const float dist = std::hypot(diffX, diffY);
 
     // ------------------------------------------------------------------------
-    // 2. Acceleration Energy & Activation (Space = single press)
+    // 2. Acceleration Energy & Activation (Shift = single press)
     // ------------------------------------------------------------------------
-    // Space only activates when the energy bar is completely full AND the
+    // Shift only activates when the energy bar is completely full AND the
     // Acceleration Bar session reward is unlocked (Wave-2 completion).
     // Once active it runs until energy hits 0 — no holding required.
-    if (IsKeyPressed(KEY_SPACE) && AccelerationAllowed() &&
-        !m_isAccelerating && m_energy >= ENERGY_MAX)
+    if ((IsKeyPressed(KEY_LEFT_SHIFT) || IsKeyPressed(KEY_RIGHT_SHIFT)) &&
+        AccelerationAllowed() && !m_isAccelerating && m_energy >= ENERGY_MAX)
     {
         m_isAccelerating = true;
     }
@@ -1090,77 +1084,42 @@ void Player::Update(float dt, const Camera2D& camera)
     m_isAgainstBoundary = false; // no walls exist — never pinned
 
     // ------------------------------------------------------------------------
-    // 6. Mouse Click Handling (single = shooting, double = acceleration)
+    // 6. Mouse Click Handling (single click toggles shooting)
     // ------------------------------------------------------------------------
-    // A lone click can't toggle shooting immediately: we must wait to see
-    // whether a second click arrives within DOUBLE_CLICK_WINDOW.
+    // A click can't toggle shooting immediately: we must wait out the
+    // click window so rapid repeated clicks collapse into one toggle.
     const double now = GetTime();
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+        !PointInPauseIcon(GetMousePosition()) &&
+        !PointInWeaponSlots(GetMousePosition()))
     {
-        if (m_lastClickTime >= 0.0 && (now - m_lastClickTime) <= DOUBLE_CLICK_WINDOW)
-        {
-            // Second click inside the window -> double-click gesture.
-            // Consume it for acceleration and cancel the pending shot toggle
-            // so the first click does NOT toggle shooting.
-            m_shootingTogglePending = false;
-            m_lastClickTime = -1.0;
-
-            // Same activation rule as Space: unlocked reward, full energy,
-            // not already active
-            if (AccelerationAllowed() && !m_isAccelerating && m_energy >= ENERGY_MAX)
-            {
-                m_isAccelerating = true;
-            }
-        }
-        else
-        {
-            // First click of a potential pair: hold the shooting toggle
-            m_lastClickTime = now;
-            m_shootingTogglePending = true;
-        }
+        m_lastClickTime = now;
+        m_shootingTogglePending = true;
     }
 
-    // Window expired with no second click -> it was a genuine single click
-    if (m_shootingTogglePending && (now - m_lastClickTime) > DOUBLE_CLICK_WINDOW)
+    // Window expired -> the click was genuine: toggle shooting
+    if (m_shootingTogglePending && (now - m_lastClickTime) > CLICK_SETTLE_WINDOW)
     {
         m_isShooting = !m_isShooting;
         m_shootingTogglePending = false;
         m_lastClickTime = -1.0;
     }
 
-    // Weapon selection: 3=AutoCannon, 4=BigSpaceGun, 5=Rocket, 6=Zapper.
-    // Key 5 is the Wave-2 reward: it selects the Rocket only while the
-    // Weapon5 session unlock is held — before genuine Wave-2 completion
-    // the press is ignored and the current weapon stays selected.
+    // Weapon selection: keys 1-4 map to weapons 1-4 (AutoCannon,
+    // BigSpaceGun, Rocket, Zapper). Both keys and HUD slot clicks funnel
+    // through SelectWeapon, which enforces every unlock gate — locked
+    // presses are ignored — and the Orbit Splash selection lock.
     // Switching weapons cancels any pending rocket burst so follow-up
     // shots can't fire from the wrong weapon's muzzles.
-    // Orbit Splash locks the selection: the ability forces Weapon 5 for
-    // its whole duration and Game restores the previous weapon on exit.
-    if (!m_orbitSplashMode)
+    int weaponKey = -1;
+    if (IsKeyPressed(KEY_ONE))   weaponKey = 0;
+    else if (IsKeyPressed(KEY_TWO))   weaponKey = 1;
+    else if (IsKeyPressed(KEY_THREE)) weaponKey = 2;
+    else if (IsKeyPressed(KEY_FOUR))  weaponKey = 3;
+    if (weaponKey >= 0)
     {
-    if (IsKeyPressed(KEY_THREE))
-    {
-        m_weapon = WeaponType::AutoCannon;
-    }
-    else if (IsKeyPressed(KEY_FOUR))
-    {
-        m_weapon = WeaponType::BigSpaceGun;
-    }
-    else if (IsKeyPressed(KEY_FIVE) && Weapon5Allowed())
-    {
-        m_weapon = WeaponType::Rocket;
-    }
-    else if (IsKeyPressed(KEY_SIX))
-    {
-        m_weapon = WeaponType::Zapper;
-    }
-    if (IsKeyPressed(KEY_THREE) || IsKeyPressed(KEY_FOUR) ||
-        IsKeyPressed(KEY_FIVE) || IsKeyPressed(KEY_SIX))
-    {
-        m_burstBarrel = 0;
-        m_burstTimer = 0.0f;
-    }
+        SelectWeapon(weaponKey);
     }
 
     // E key: directional front+side shield. 4s active, then an 8s cooldown
@@ -1180,7 +1139,12 @@ void Player::Update(float dt, const Camera2D& camera)
     // normal shooting resumes instantly when the mode ends.
     if (m_isShooting && !m_orbitSplashMode)
     {
-        if (m_weapon == WeaponType::None)
+        // Zapper outside the Final Round can never fire — belt-and-braces
+        // behind the selection gate in case the weapon was armed during
+        // the boss fight and the stage changed before Game cleared it.
+        if (m_weapon == WeaponType::None ||
+            (m_weapon == WeaponType::Zapper && !m_weapon6Allowed) ||
+            (m_weapon == WeaponType::BigSpaceGun && !m_weapon2Allowed))
         {
             // No weapon selected: shooting does nothing. Timers stay
             // primed so selecting a weapon fires on the next interval.
@@ -1222,7 +1186,7 @@ void Player::Update(float dt, const Camera2D& camera)
         m_burstTimer = 0.0f;
     }
 
-    // Boost audio edges: start once on activation (Space or double-click),
+    // Boost audio edges: start once on activation (Shift key),
     // end once when energy runs out. Death handles its own cleanup in
     // TakeDamage because Update returns early while dead.
     if (m_isAccelerating && !m_boostAudioActive)
@@ -1347,8 +1311,8 @@ void Player::UnlockDirectionalShield()
 
 // ----------------------------------------------------------------------------
 // AccelerationAllowed
-// Wave-2 completion reward gate: the Acceleration Bar (SPACE key and
-// double-click activation) stays unavailable until the session unlock
+// Wave-2 completion reward gate: the Acceleration Bar (Shift key)
+// stays unavailable until the session unlock
 // registry records the reward. A null registry (standalone construction)
 // means nothing is unlocked.
 // ----------------------------------------------------------------------------
@@ -1368,6 +1332,74 @@ bool Player::Weapon5Allowed() const
 {
     return m_sessionUnlocks != nullptr &&
            m_sessionUnlocks->IsUnlocked(SessionReward::Weapon5);
+}
+
+// ----------------------------------------------------------------------------
+// SetWeapon6Allowed
+// Final-Round stage gate for the Zapper (key 6). Game re-asserts this every
+// frame from the live Final Round stage, so availability always follows the
+// current level — boss fight live means usable, anything else means the
+// key press, burst cancel, and fire path are all inert.
+// ----------------------------------------------------------------------------
+void Player::SetWeapon6Allowed(bool allowed)
+{
+    m_weapon6Allowed = allowed;
+}
+
+// ----------------------------------------------------------------------------
+// SetWeapon2Allowed
+// Wave-1-completion gate for the Big Space Gun (key 4). Game re-asserts
+// this every frame from the live wave-1 stage — a fresh run keeps the
+// weapon locked until Wave 1 genuinely completes, matching the intended
+// 1 -> 2 -> 3 -> 4 unlock progression.
+// ----------------------------------------------------------------------------
+void Player::SetWeapon2Allowed(bool allowed)
+{
+    m_weapon2Allowed = allowed;
+}
+
+// ----------------------------------------------------------------------------
+// SelectWeapon
+// Single weapon-selection path shared by the number keys and the HUD
+// slot clicks. slotIndex 0-3 maps to AutoCannon/BigSpaceGun/Rocket/
+// Zapper. Every unlock gate is enforced here — out-of-range, locked, or
+// Orbit-Splash-locked presses return without touching any state, so
+// neither caller can activate a weapon it shouldn't. A successful
+// selection also cancels any pending rocket burst (same rule the old
+// key-only path applied).
+// ----------------------------------------------------------------------------
+void Player::SelectWeapon(int slotIndex)
+{
+    if (slotIndex < 0 || slotIndex >= WEAPON_TYPE_COUNT ||
+        m_orbitSplashMode)
+    {
+        return;
+    }
+
+    const WeaponType wt = static_cast<WeaponType>(slotIndex);
+    const bool allowed =
+        wt == WeaponType::AutoCannon  ||
+        (wt == WeaponType::BigSpaceGun && m_weapon2Allowed) ||
+        (wt == WeaponType::Rocket      && Weapon5Allowed()) ||
+        (wt == WeaponType::Zapper      && m_weapon6Allowed);
+    if (!allowed)
+    {
+        return;
+    }
+
+    m_weapon = wt;
+    m_burstBarrel = 0;
+    m_burstTimer = 0.0f;
+
+    // Stamp the press event for the HUD slot animation — fires on every
+    // successful selection, including re-selecting the current weapon.
+    m_weaponSelectAnimSlot = slotIndex;
+    m_weaponSelectAnimTime = GetTime();
+
+    // UI click feedback — keys 1-4 and slot clicks share this path, so
+    // each successful selection sounds exactly once; locked presses
+    // returned above and stay silent.
+    PlayUiClick();
 }
 
 // ----------------------------------------------------------------------------

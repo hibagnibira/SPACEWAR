@@ -1,0 +1,12 @@
+{
+  "scale": 4,
+  "height": 44,
+  "key_cap": {
+    "width": 80,
+    "height": 88,
+    "left": 16,
+    "top": 20,
+    "right": 16,
+    "bottom": 20
+  }
+}

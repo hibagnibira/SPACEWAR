@@ -1,0 +1,10 @@
+[remap]
+
+importer="font_data_bmfont"
+type="FontFile"
+
+[params]
+
+fallbacks=[]
+compress=true
+scaling_mode=1

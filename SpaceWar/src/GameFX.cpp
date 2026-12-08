@@ -6,6 +6,7 @@
 // ============================================================================
 
 #include "Game.h"
+#include "UiKit.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -308,10 +309,14 @@ namespace
                 "assets/enemies/enemy 3/Foozle_2DS0014_Void_EnemyFleet_3/Nautolan/Destruction/PNGs/Nautolan Ship - Dreadnought.png"
             };
             constexpr int FRAME_COUNTS[] = { 8, 9, 9, 16, 16, 16, 9, 9, 12, 12 };
-            // Every enemy destruction strip skips the first three frames
-            // (wind-up / intact-hull poses) so playback begins at frame
-            // index 3 — the moment of impact — for all types and variants.
-            constexpr int START_FRAMES[] = { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 };
+            // Each strip's start frame was verified against its spritesheet:
+            // leading frames still show the intact hull, so playback begins
+            // at the first frame where the explosion itself appears.
+            //   F1 Fighter 3, F1 Frigate 4, F1 Torpedo 4,
+            //   Nairan Torpedo 3, Nairan Frigate 4, Nairan Fighter 3,
+            //   Nautolan Frigate 4, Nautolan Bomber 2,
+            //   Nautolan Battlecruiser 6, Nautolan Dreadnought 6.
+            constexpr int START_FRAMES[] = { 3, 4, 4, 3, 4, 3, 4, 2, 6, 6 };
             for (int i = 0; i < 10; ++i)
             {
                 strips[i].texture = LoadFxTexture(PATHS[i]);
@@ -374,6 +379,50 @@ namespace
     }
 
     // ----------------------------------------------------------------------------
+    // 3-Life heart-loss feedback: the provided "Basic hearts" strip — seven
+    // individual PNG frames (the heart dissolves across them, frame 6 is
+    // empty) plus the one-shot life-lost sound. Loaded once for the process
+    // lifetime, same convention as the other FX asset singletons.
+    // ----------------------------------------------------------------------------
+    struct LifeLostAssets
+    {
+        Texture2D hearts[7];
+        Sound     sound;
+
+        LifeLostAssets()
+        {
+            constexpr const char* FILES[] =
+            {
+                "sprite_0.png", "sprite_1.png", "sprite_2.png",
+                "sprite_3.png", "sprite_4.png", "sprite_5.png",
+                "sprite_6.png"
+            };
+            for (int i = 0; i < 7; ++i)
+            {
+                const std::string rel =
+                    std::string("assets/Basic hearts/Red/Single Sprites/") +
+                    FILES[i];
+                hearts[i] = LoadFxTexture(rel.c_str());
+            }
+            sound = LoadFxSound("assets/Basic hearts/life lost.wav");
+            if (sound.frameCount > 0) SetSoundVolume(sound, 0.90f);
+        }
+        ~LifeLostAssets()
+        {
+            for (int i = 0; i < 7; ++i)
+            {
+                if (hearts[i].id != 0) UnloadTexture(hearts[i]);
+            }
+            if (sound.frameCount > 0) UnloadSound(sound);
+        }
+    };
+
+    const LifeLostAssets& GetLifeLostAssets()
+    {
+        static LifeLostAssets assets;
+        return assets;
+    }
+
     // Final Round boss audio: layered one-shots built ONLY from samples that
     // already exist in the project (no new assets). The shared enemy shot
     // sound is reused through GetEnemyAudioAssets() — it is deliberately
@@ -1026,9 +1075,9 @@ void Game::DrawAsteroidExplosions() const
 // ----------------------------------------------------------------------------
 // DrawEnemyExplosions
 // Same playback rules as DrawAsteroidExplosions (fixed duration, fade over
-// the last 20%). Every hull-matched strip begins at frame index 3 — the
-// first three frames (wind-up / intact-hull poses) are skipped so the
-// explosion reads as an immediate blast with no frozen pre-roll.
+// the last 20%). Each strip opens at its verified explosion-onset frame
+// (strip.startFrame) so intact-hull poses never play; the bomb finale
+// keeps its per-explosion override.
 // ----------------------------------------------------------------------------
 void Game::DrawEnemyExplosions() const
 {
@@ -1042,9 +1091,9 @@ void Game::DrawEnemyExplosions() const
             continue;
         }
 
-        // Per-strip start frame: every strip opens at frame index 3 (or a
-        // per-explosion override, e.g. the bomb finale) so the blast reads
-        // as immediate. Per-frame timing is unchanged
+        // Per-strip start frame: each strip opens at its verified
+        // explosion-onset frame (or a per-explosion override, e.g. the
+        // bomb finale). Per-frame timing is unchanged
         // (EXPLOSION_DURATION / frameCount) — playback speed and total
         // lifetime stay exactly as before; the last frame holds until the
         // explosion expires, same convention as the asteroid strips.
@@ -1208,18 +1257,536 @@ void Game::DrawCosmicGather() const
 // armed the instant the ship touches the black hole. Bright at contact,
 // fades smoothly to transparent; drawn last so it covers world + HUD.
 // ----------------------------------------------------------------------------
-void Game::DrawBlackHoleFlash() const
+void Game::DrawScreenFlash(float timer, float duration, Color color) const
 {
-    if (m_blackHoleFlashTimer <= 0.0f)
+    if (timer <= 0.0f || duration <= 0.0f)
     {
         return;
     }
-    const float t = m_blackHoleFlashTimer / BLACK_HOLE_FLASH_DURATION; // 1 -> 0
+    const float t = timer / duration; // 1 -> 0
     // Ease-out: most of the brightness leaves early, tail is gentle.
     const float eased = t * t;
-    const unsigned char a = static_cast<unsigned char>(225.0f * eased);
+    const unsigned char a = static_cast<unsigned char>(color.a * eased);
     DrawRectangle(0, 0, m_screenWidth, m_screenHeight,
-                  Color{ 190, 230, 255, a });
+                  Color{ color.r, color.g, color.b, a });
+}
+
+void Game::DrawBlackHoleFlash() const
+{
+    DrawScreenFlash(m_blackHoleFlashTimer, BLACK_HOLE_FLASH_DURATION,
+                    Color{ 190, 230, 255, 225 });
+}
+
+// ----------------------------------------------------------------------------
+// DrawGalaxyFlash
+// Full-screen WHITE flash for GALAXY_FLASH_DURATION (1.0s), armed the
+// instant the ship collects the Teleport Galaxy. Same ease-out envelope
+// as the black-hole flash; drawn last so it covers world + HUD.
+// ----------------------------------------------------------------------------
+void Game::DrawGalaxyFlash() const
+{
+    DrawScreenFlash(m_galaxyFlashTimer, GALAXY_FLASH_DURATION,
+                    Color{ 255, 255, 255, 235 });
+}
+
+// ----------------------------------------------------------------------------
+// PlayLifeLostSound — one-shot life-lost.wav, fired exactly once per life
+// lost on the death edge (Game::Update). Independent of the heart
+// animation so the third loss still plays it after the hearts are gone.
+// ----------------------------------------------------------------------------
+void Game::PlayLifeLostSound()
+{
+    const Sound& sfx = GetLifeLostAssets().sound;
+    if (sfx.frameCount > 0)
+    {
+        PlaySound(sfx);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawLifeHearts — exactly 3 heart slots, top-left HUD
+// Each provided sprite frame contains ALL THREE hearts side by
+// side (cells at x 10/290/570, y 50-259 of the 800x320 frame), and the
+// strip depletes them right-to-left — matching the life-loss order. A
+// slot therefore draws only ITS cell: remaining lives show the intact
+// cell of frame 0; the just-lost slot plays its own 3-frame slice once
+// (intact -> shrinking -> empty) then disappears. Drawn untinted to
+// preserve the asset's original colours.
+// ----------------------------------------------------------------------------
+void Game::DrawLifeHearts() const
+{
+    if (m_lives <= 0)
+    {
+        return; // zero lives: every heart is depleted (Game Over)
+    }
+
+    const LifeLostAssets& assets = GetLifeLostAssets();
+
+    // HUD slot -> strip cell (left/middle/right) and that heart's first
+    // animation frame. The strip removes hearts right-to-left, so the
+    // rightmost slot starts at frame 0, middle at 2, left at 4.
+    constexpr float CELL_X[STARTING_LIVES] = { 10.0f, 290.0f, 570.0f };
+    constexpr int   SLOT_FIRST_FRAME[STARTING_LIVES] = { 4, 2, 0 };
+    constexpr Rectangle CELL_SRC = { 0.0f, 50.0f, 220.0f, 210.0f };
+
+    constexpr float HEART_H = 30.0f;
+    constexpr float HEART_W = HEART_H * (220.0f / 210.0f); // ~31px, aspect kept
+    constexpr float HEART_GAP = 10.0f;
+    // Heart row centred inside the 150x56 plate at (20,44).
+    constexpr float HEART_Y = 56.0f;
+    const float totalW = STARTING_LIVES * HEART_W +
+                         (STARTING_LIVES - 1) * HEART_GAP;
+    const float startX = 20.0f + (150.0f - totalW) * 0.5f;
+    const float y = HEART_Y;
+
+    const float animDuration =
+        static_cast<float>(LIFE_ANIM_SLOT_FRAMES) / LIFE_ANIM_FPS;
+
+    for (int i = 0; i < STARTING_LIVES; ++i)
+    {
+        int frame = -1; // -1 = nothing to draw in this slot
+        if (i < m_lives)
+        {
+            frame = 0; // remaining lives: static intact heart cell
+        }
+        else if (i == m_lifeAnimIndex && m_lifeAnimTimer < animDuration)
+        {
+            const int local = static_cast<int>(
+                m_lifeAnimTimer * LIFE_ANIM_FPS);
+            frame = SLOT_FIRST_FRAME[i] +
+                    (local < LIFE_ANIM_SLOT_FRAMES
+                         ? local : LIFE_ANIM_SLOT_FRAMES - 1);
+        }
+        if (frame < 0 || frame >= LIFE_ANIM_FRAMES ||
+            assets.hearts[frame].id == 0)
+        {
+            continue;
+        }
+
+        const Rectangle src{ CELL_SRC.x + CELL_X[i], CELL_SRC.y,
+                             CELL_SRC.width, CELL_SRC.height };
+        const Rectangle dest{ startX + i * (HEART_W + HEART_GAP), y,
+                              HEART_W, HEART_H };
+        DrawTexturePro(assets.hearts[frame], src, dest,
+                       Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawPauseIcon — clickable pause button, extreme top-right corner.
+// Kit slot sprite as the button face + two yellow pause bars (the kit's
+// flat bar_fill stretched tall reads as a solid glyph). Hover shows the
+// kit focus frame. The click itself is handled in Game::Update.
+// ----------------------------------------------------------------------------
+void Game::DrawPauseIcon() const
+{
+    constexpr Color KYELLOW = { 255, 215, 80, 255 };
+    const int size = PAUSE_ICON_SIZE;
+    const int x = GetScreenWidth() - PAUSE_ICON_MARGIN - size;
+    const int y = PAUSE_ICON_MARGIN;
+    const UiKit& kit = GetUiKit();
+
+    // Press feedback: Game::Update stamps m_menuPressTime on every icon
+    // click. The whole button dips ~2px and the pause glyph squashes a
+    // couple of pixels, easing back over PRESS_SECONDS — the same press
+    // feel as the weapon slots. Purely visual: the hit-test rect below
+    // stays fixed, so clicks during the animation still land correctly.
+    constexpr double PRESS_SECONDS = 0.16;
+    const double sincePress = GetTime() - m_menuPressTime;
+    const bool pressed =
+        sincePress >= 0.0 && sincePress < PRESS_SECONDS;
+    const float pressK = pressed
+        ? static_cast<float>(1.0 - sincePress / PRESS_SECONDS) : 0.0f;
+    const int pressDrop = static_cast<int>(pressK * 2.0f);
+    const int barSquash = static_cast<int>(pressK * 2.0f);
+    const int sy = y + pressDrop;
+    const int barH = 16 - barSquash;
+    const int barY = sy + 6 + (16 - barH) / 2;
+
+    DrawUiSprite(kit.slot, static_cast<float>(x), static_cast<float>(sy),
+                 static_cast<float>(size), static_cast<float>(size), WHITE);
+
+    const bool hover = CheckCollisionPointRec(
+        GetMousePosition(),
+        Rectangle{ static_cast<float>(x), static_cast<float>(sy),
+                   static_cast<float>(size), static_cast<float>(size) });
+    if (hover)
+    {
+        DrawUiFocusFrame(static_cast<float>(x - 2),
+                         static_cast<float>(sy - 2),
+                         static_cast<float>(size + 4),
+                         static_cast<float>(size + 4));
+    }
+
+    // Two vertical pause bars — solid HUD-yellow rectangles (the kit's
+    // fills are horizontal strips that can't stretch into glyphs).
+    DrawRectangle(x + 8, barY, 3, barH, KYELLOW);
+    DrawRectangle(x + 17, barY, 3, barH, KYELLOW);
+}
+
+// ----------------------------------------------------------------------------
+// DrawPausedOverlay — minimal pause readout while m_paused. Centred
+// pixel-font text only; no menu options exist yet.
+// ----------------------------------------------------------------------------
+void Game::DrawPausedOverlay() const
+{
+    constexpr Color KYELLOW = { 255, 215, 80, 255 };
+    const char* title = "PAUSED";
+    DrawPixelText(title,
+                  (m_screenWidth - PixelTextWidth(title, 3)) / 2,
+                  m_screenHeight / 2 - 30, 3, KYELLOW);
+    const char* hint = "ESC OR MENU ICON TO RESUME";
+    DrawPixelText(hint,
+                  (m_screenWidth - PixelTextWidth(hint, 1)) / 2,
+                  m_screenHeight / 2 + 8, 1,
+                  Color{ 255, 215, 80, 160 });
+}
+
+// ----------------------------------------------------------------------------
+// DrawEnergyWaveHud — segmented charge indicator, bottom-left corner.
+// Exactly 10 socket segments, one per Energy Stone charge; a segment
+// fills mint while charging and turns gold at full charge (READY).
+// Drawn only while the Wave-4 EnergyWave session unlock is held —
+// nothing is rendered before that, so no empty space is reserved.
+// Charge count is the real m_energyWaveCharge (0..10).
+// ----------------------------------------------------------------------------
+void Game::DrawEnergyWaveHud() const
+{
+    if (!m_unlocks.IsUnlocked(SessionReward::EnergyWave))
+    {
+        return;
+    }
+
+    constexpr int SEGMENTS = 10; // matches W4_ENERGY_MAX_CHARGE in Game.cpp
+    const UiKit& kit = GetUiKit();
+    constexpr Color KYELLOW = { 255, 215, 80, 255 };
+    constexpr Color DIM    = { 255, 215, 80, 110 };
+
+    const char* label = "EWAVE";
+    const int labelW = PixelTextWidth(label, 1);
+    const int segX0 = 20 + labelW + 10;
+    const int segY = m_screenHeight - 26;
+    constexpr int SEG_W = 18;
+    constexpr int SEG_H = 12;
+    constexpr int SEG_GAP = 2;
+
+    DrawPixelText(label, 20, segY - 1, 1, KYELLOW);
+
+    const bool ready = m_energyWaveCharge >= SEGMENTS;
+    const Texture2D& fill = ready ? kit.barFillXp : kit.barFill;
+
+    for (int i = 0; i < SEGMENTS; ++i)
+    {
+        const int sx = segX0 + i * (SEG_W + SEG_GAP);
+        // Empty socket always drawn so the 10 slots stay visible.
+        DrawUiSprite(kit.slot, static_cast<float>(sx),
+                     static_cast<float>(segY),
+                     static_cast<float>(SEG_W), static_cast<float>(SEG_H),
+                     WHITE);
+        if (i < m_energyWaveCharge)
+        {
+            DrawUiSprite(fill, static_cast<float>(sx + 3),
+                         static_cast<float>(segY + 3), 12.0f, 6.0f, WHITE);
+        }
+    }
+
+    const int rx = segX0 + SEGMENTS * (SEG_W + SEG_GAP) - SEG_GAP + 8;
+    // Ready prompt: only while the charge is full AND activation is
+    // actually available — hidden while Q is held growing the ring
+    // (m_energyWaveCharging) or before the charge completes. Q is the
+    // real activation key (IsKeyDown(KEY_Q) in UpdateEnergyWaveStone).
+    if (ready && !m_energyWaveCharging)
+    {
+        DrawPixelText("PRESS Q", rx, segY - 1, 1,
+                      Color{ 150, 150, 150, 255 });
+    }
+    else if (!ready)
+    {
+        // Charge count after the segments, dim yellow — the lit
+        // sockets stay the focus.
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d", m_energyWaveCharge);
+        DrawPixelText(buf, rx, segY - 1, 1, DIM);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// UpdateHudIconOrder — maintain m_hudIconOrder from live ability state.
+// Runs every frame: entries whose effect ended are erased (remaining
+// order preserved) and newly-active effects are appended, so the stack
+// always reflects activation-start order and a re-activation counts as
+// a new start. Duplicate entries for one continuous effect are
+// impossible — membership is checked before appending.
+// ----------------------------------------------------------------------------
+void Game::UpdateHudIconOrder()
+{
+    const bool active[] = {
+        // Shield: any active layer — boost (accelerating), E-key
+        // directional shield, or healing-stone shield. Same three
+        // sources the shields-ending sting uses.
+        m_player.m_isAccelerating ||
+            m_player.m_directionalShieldTimer > 0.0f ||
+            m_player.m_stoneShieldTimer > 0.0f,
+        m_energyWaveFxTimer > 0.0f,   // expansion ring playing
+        m_damageBoostTimer > 0.0f,
+        m_orbitSplashTimer > 0.0f,
+        m_timeSlowTimer > 0.0f
+    };
+    constexpr int KIND_COUNT = 5;
+
+    m_hudIconOrder.erase(
+        std::remove_if(m_hudIconOrder.begin(), m_hudIconOrder.end(),
+            [&](HudIconKind k)
+            {
+                return !active[static_cast<int>(k)];
+            }),
+        m_hudIconOrder.end());
+
+    for (int k = 0; k < KIND_COUNT; ++k)
+    {
+        const HudIconKind kind = static_cast<HudIconKind>(k);
+        if (active[k] &&
+            std::find(m_hudIconOrder.begin(), m_hudIconOrder.end(), kind) ==
+                m_hudIconOrder.end())
+        {
+            m_hudIconOrder.push_back(kind);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawHudIconColumn — vertical stack of active ability/status icons
+// directly under the pause button (top-right). One 32px kit icon per
+// active effect, in activation-start order; static, no panels.
+// ----------------------------------------------------------------------------
+void Game::DrawHudIconColumn() const
+{
+    if (m_hudIconOrder.empty()) return;
+
+    const UiKit& kit = GetUiKit();
+    constexpr int ICON = 32;
+    constexpr int GAP  = 6;
+    const int x = GetScreenWidth() - PAUSE_ICON_MARGIN - ICON;
+    const int y0 = PAUSE_ICON_MARGIN + PAUSE_ICON_SIZE + GAP;
+
+    int slot = 0;
+    for (HudIconKind kind : m_hudIconOrder)
+    {
+        const Texture2D* tex = nullptr;
+        switch (kind)
+        {
+            case HudIconKind::Shield:      tex = &kit.shieldIcon;  break;
+            case HudIconKind::EnergyWave:  tex = &kit.iconVoltage; break;
+            case HudIconKind::DamageBoost: tex = &kit.iconChip;    break;
+            case HudIconKind::OrbitSplash: tex = &kit.iconAlert;   break;
+            case HudIconKind::TimeSlow:    tex = &kit.iconCell;    break;
+        }
+        if (tex != nullptr && tex->id != 0)
+        {
+            DrawUiSprite(*tex, static_cast<float>(x),
+                         static_cast<float>(y0 + slot * (ICON + GAP)),
+                         static_cast<float>(ICON), static_cast<float>(ICON),
+                         WHITE);
+        }
+        ++slot;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawAlarmIcon — dedicated blinking alert indicator, NOT part of the
+// ability stack. Active while any alarm-worthy event runs: critical
+// health (<=10%) or the Wave-5 Bomb Apocalypse (warning + bombardment).
+// One icon only — multiple simultaneous alarms share it and it blinks
+// until ALL alarms end. Normal position: below the score, right of
+// centre; during the Final Boss it sits under the boss health bar.
+// ----------------------------------------------------------------------------
+void Game::DrawAlarmIcon() const
+{
+    const bool alarm =
+        m_player.IsCriticalHealth() ||
+        m_w5ApocWarnTimer > 0.0f ||
+        m_w5ApocCooldown > 0.0f;
+    if (!alarm) return;
+
+    const UiKit& kit = GetUiKit();
+    if (kit.iconAlert.id == 0) return;
+
+    // Strobe: ~3 Hz square blink with a short bright phase.
+    const double phase = std::fmod(GetTime() * 3.0, 1.0);
+    const unsigned char alpha = phase < 0.55f ? 255 : 70;
+
+    // Beside the top-centre SCORE readout, vertically centred on it —
+    // during the Final Boss this also sits beside the boss HUD column
+    // directly below the score. Still separate from the ability stack.
+    constexpr int ICON = 40; // slightly larger than the 32px stack icons
+    const char* scoreText = TextFormat("SCORE %06d", m_score);
+    const int scoreRight =
+        (m_screenWidth + PixelTextWidth(scoreText, 2)) / 2;
+    const int x = scoreRight + 10;
+    const int y = 6; // centres the 40px icon on the ~20px score text
+
+    DrawUiSprite(kit.iconAlert, static_cast<float>(x),
+                 static_cast<float>(y),
+                 static_cast<float>(ICON), static_cast<float>(ICON),
+                 Color{ 255, 255, 255, alpha });
+}
+
+// ----------------------------------------------------------------------------
+// DrawWeaponColumn — vertical weapon selector under the hearts (left
+// side). Four kit slot.png sockets, one per weapon; each shows the
+// "weapens icons" sheet cell for its real state: bright = selected,
+// muted = unlocked, dark+lock = locked. Unlock rules mirror the
+// selection gates exactly (AutoCannon always, BigSpaceGun after Wave 1,
+// Rocket on the Weapon5 reward, Zapper during the Final Round).
+// ----------------------------------------------------------------------------
+void Game::DrawWeaponColumn() const
+{
+    const UiKit& kit = GetUiKit();
+    if (kit.weaponSheet.id == 0 || kit.slot.id == 0) return;
+
+    // Sheet layout: 4 weapon columns x 3 state rows (0=active bright,
+    // 1=unlocked muted, 2=locked dark) on a 1536x1024 sheet.
+    constexpr float CELL_W = 1536.0f / 4.0f;   // 384
+    constexpr float CELL_H = 1024.0f / 3.0f;   // ~341.33
+
+    const bool unlocked[4] = {
+        true,                            // AutoCannon — always available
+        m_player.m_weapon2Allowed,       // BigSpaceGun — Wave-1 complete
+        m_player.Weapon5Allowed(),       // Rocket — Wave-2 reward
+        m_player.m_weapon6Allowed        // Zapper — Final Round only
+    };
+
+    constexpr int ICON = 30;
+    const int x = WEAPON_SLOT_X;
+    const int y0 = WEAPON_SLOT_Y0;
+
+    // Press feedback: SelectWeapon stamps slot+time on every successful
+    // selection (keys and clicks share that path). The slot dips ~2px
+    // and the glow flares, easing back over PRESS_SECONDS.
+    constexpr double PRESS_SECONDS = 0.16;
+    const double sincePress =
+        GetTime() - m_player.m_weaponSelectAnimTime;
+
+    // Discrete 1px neighbour offsets for the neon edge — first four are
+    // the cross (N,W,E,S), last four the diagonals. Integer offsets keep
+    // the 8-bit pixels crisp: no scaled or bilinear-blurred glow.
+    static const int NB_DX[8] = { 0, -1, 1, 0, -1, 1, -1, 1 };
+    static const int NB_DY[8] = { -1, 0, 0, 1, -1, -1, 1, 1 };
+
+    for (int i = 0; i < WEAPON_SLOT_COUNT; ++i)
+    {
+        const int sx = x;
+        const int sy = y0 + i * (WEAPON_SLOT_SIZE + WEAPON_SLOT_GAP);
+
+        const bool pressed =
+            m_player.m_weaponSelectAnimSlot == i &&
+            sincePress >= 0.0 && sincePress < PRESS_SECONDS;
+        const int pressDrop = pressed
+            ? static_cast<int>((1.0 - sincePress / PRESS_SECONDS) * 2.0)
+            : 0;
+        const int sy2 = sy + pressDrop;
+
+        DrawUiSprite(kit.slot, static_cast<float>(sx),
+                     static_cast<float>(sy2),
+                     static_cast<float>(WEAPON_SLOT_SIZE),
+                     static_cast<float>(WEAPON_SLOT_SIZE),
+                     WHITE);
+
+        const Player::WeaponType wt =
+            static_cast<Player::WeaponType>(i);
+        int stateRow;
+        if (m_player.m_weapon == wt)      stateRow = 0; // active
+        else if (unlocked[i])             stateRow = 1; // unlocked
+        else                              stateRow = 2; // locked
+
+        const Rectangle src{
+            static_cast<float>(i) * CELL_W,
+            static_cast<float>(stateRow) * CELL_H,
+            CELL_W, CELL_H };
+        const Rectangle dst{
+            static_cast<float>(sx + (WEAPON_SLOT_SIZE - ICON) / 2),
+            static_cast<float>(sy2 + (WEAPON_SLOT_SIZE - ICON) / 2),
+            static_cast<float>(ICON), static_cast<float>(ICON) };
+
+        // Pink neon edge glow: locked weapons get none, unlocked-but-
+        // inactive a faint hint (cross only), the active weapon a
+        // stronger full halo — plus a brief flare while pressed.
+        if (stateRow < 2)
+        {
+            const bool strong = (stateRow == 0);
+            unsigned char ga = strong ? 105 : 26;
+            if (pressed)
+            {
+                ga = static_cast<unsigned char>(ga + 60);
+            }
+            const Color glow{ 255, 85, 175, ga };
+            const int dirs = strong ? 8 : 4;
+            for (int d = 0; d < dirs; ++d)
+            {
+                Rectangle gd = dst;
+                gd.x += static_cast<float>(NB_DX[d]);
+                gd.y += static_cast<float>(NB_DY[d]);
+                DrawTexturePro(kit.weaponSheet, src, gd,
+                               Vector2{ 0.0f, 0.0f }, 0.0f, glow);
+            }
+        }
+
+        DrawTexturePro(kit.weaponSheet, src, dst,
+                       Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// DrawRespawnCountdown — placeholder respawn countdown
+// Simple centered numeral during the last RESPAWN_COUNTDOWN_SECONDS of
+// the 5s death delay: ceil(remaining) shows 3, then 2, then 1. Deliberately
+// plain — final countdown presentation comes later.
+// ----------------------------------------------------------------------------
+void Game::DrawRespawnCountdown() const
+{
+    if (m_respawnTimer <= 0.0f ||
+        m_respawnTimer > RESPAWN_COUNTDOWN_SECONDS ||
+        !m_player.m_isDead)
+    {
+        return;
+    }
+    const int n = static_cast<int>(
+        std::ceil(m_respawnTimer - 0.0001f));
+    if (n < 1) return;
+
+    const char* text = TextFormat("%d", n);
+    constexpr int FONT = 64;
+    DrawText(text,
+             (m_screenWidth - MeasureText(text, FONT)) / 2,
+             m_screenHeight / 2 - FONT / 2, FONT, YELLOW);
+}
+
+// ----------------------------------------------------------------------------
+// DrawGameOver — terminal screen
+// Centered GAME OVER title + final score + final playtimer over the
+// frozen world. No buttons or extras — full presentation comes later.
+// ----------------------------------------------------------------------------
+void Game::DrawGameOver() const
+{
+    constexpr int TITLE_FONT = 56;
+    constexpr int LINE_FONT  = 22;
+
+    const char* title = "GAME OVER";
+    DrawText(title,
+             (m_screenWidth - MeasureText(title, TITLE_FONT)) / 2,
+             m_screenHeight / 2 - 90, TITLE_FONT, RED);
+
+    const char* score = TextFormat("SCORE: %06d", m_score);
+    DrawText(score,
+             (m_screenWidth - MeasureText(score, LINE_FONT)) / 2,
+             m_screenHeight / 2 - 10, LINE_FONT, YELLOW);
+
+    const int totalSec = static_cast<int>(m_gameTimer);
+    const char* time = TextFormat("TIME: %02d:%02d", totalSec / 60,
+                                  totalSec % 60);
+    DrawText(time,
+             (m_screenWidth - MeasureText(time, LINE_FONT)) / 2,
+             m_screenHeight / 2 + 24, LINE_FONT, LIGHTGRAY);
 }
 
 // ----------------------------------------------------------------------------
@@ -1341,3 +1908,4 @@ void Game::DrawHitSparks() const
                               static_cast<unsigned char>(255.0f * fade) });
     }
 }
+

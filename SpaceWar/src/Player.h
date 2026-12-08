@@ -41,9 +41,10 @@ constexpr float ENERGY_MAX = 100.0f;             // Energy bar scale (percent)
 constexpr float ENERGY_CONSUMPTION_RATE = 25.0f; // %/s drained while accelerating
 constexpr float ENERGY_RECHARGE_RATE = 12.5f;    // %/s recharged while inactive
 
-// Double-click detection window: two LMB presses within this many seconds
-// count as a double-click (acceleration) instead of two single clicks.
-constexpr double DOUBLE_CLICK_WINDOW = 0.3;
+// Click settle window: a left-click toggles shooting only after this
+// many seconds pass without another click, so rapid repeated clicks
+// collapse into a single toggle instead of flickering on/off.
+constexpr double CLICK_SETTLE_WINDOW = 0.3;
 
 // Which shield layer stopped a threat. Priority order matches
 // Player::IdentifyBlockingShield: stone bubble > E-shield > boost shield.
@@ -95,7 +96,7 @@ private:
     bool m_isThrustingForward;
     //remove bool m_isThrustingReverse; because keyboard reverse movement (S key) is removed in favor of automatic mouse tracking, tracking reverse thrust is no longer needed.
 
-    // Acceleration / Energy State (Space key)
+    // Acceleration / Energy State (Shift key)
     float m_energy;          // 0-ENERGY_MAX; full bar required to activate
     bool  m_isAccelerating;  // True while energy is being consumed
     float m_speedCap;        // Current speed ceiling, ramps toward target
@@ -103,7 +104,7 @@ private:
 
     // Mouse click disambiguation state
     double m_lastClickTime;          // GetTime() of last LMB press (-1 = none pending)
-    bool   m_shootingTogglePending;  // First click waiting to see if a 2nd follows
+    bool   m_shootingTogglePending;  // Click waiting out the settle window
 
     // Shooting State (left mouse button toggle)
     bool  m_isShooting;       // True while continuous fire is toggled on
@@ -264,6 +265,18 @@ private:
     // standalone/test construction -> treated as "nothing unlocked".
     const UnlockProgress* m_sessionUnlocks;
 
+    // Weapon 6 (Zapper, key 6) is Final-Round-only: Game raises this flag
+    // while the boss battle is live. Unlike the unlock registry this is
+    // pure stage state — while false, key 6 cannot select the weapon,
+    // cancel a burst, or fire.
+    bool m_weapon6Allowed;
+
+    // Weapon 2 (Big Space Gun, key 4) unlocks on Wave-1 completion:
+    // Game re-asserts this every frame from the live wave-1 stage, so a
+    // fresh run starts with only Weapon 1 selectable. Same stage-state
+    // pattern as m_weapon6Allowed.
+    bool m_weapon2Allowed;
+
     // True only when the Acceleration Bar session reward is unlocked.
     bool AccelerationAllowed() const;
 
@@ -291,6 +304,13 @@ private:
 
     Texture2D  m_weaponTextures[WEAPON_TYPE_COUNT]; // 48px-cell strips, nose-up like hull
     WeaponType m_weapon;
+
+    // Weapon-selection press feedback for the HUD: SelectWeapon stamps
+    // the slot index + timestamp on every successful selection (number
+    // keys and HUD slot clicks both funnel through it). Game reads these
+    // (friend) to play the brief slot-press animation — no getters.
+    int    m_weaponSelectAnimSlot;
+    double m_weaponSelectAnimTime;
 
     // Projectile sprites matching each weapon (32x32-cell strips, nose-up).
     // Player owns them; Game passes the selected one to each new Bullet.
@@ -378,6 +398,16 @@ public:
     // Persists across player respawns and the Wave 1 -> Wave 2 transition.
     void UnlockDirectionalShield();
 
+    // Final-Round stage gate for Weapon 6 (Zapper, key 6). Game calls this
+    // every frame with the live-stage result; while false the key press,
+    // burst cancel, and firing path all treat Zapper as unavailable.
+    void SetWeapon6Allowed(bool allowed);
+
+    // Wave-1-completion gate for Weapon 2 (Big Space Gun, key 4). Same
+    // contract as SetWeapon6Allowed: Game re-asserts it every frame, and
+    // while false key 4 can neither select nor fire the weapon.
+    void SetWeapon2Allowed(bool allowed);
+
     // Event-driven audio triggered by Game-owned moments (not per-frame).
     void PlayShieldImpactSound();
     void PlayHealingStoneSounds();
@@ -387,6 +417,14 @@ public:
     // approaches from the front hemisphere — i.e. travel direction opposes
     // the ship's nose. Rear-hemisphere threats return false and still damage.
     bool DirectionShieldBlocks(Vector2 threatTravelDir) const;
+
+    // Weapon selection by slot index (0=AutoCannon, 1=BigSpaceGun,
+    // 2=Rocket, 3=Zapper) — the single path used by BOTH the number
+    // keys and the HUD slot clicks. Enforces every unlock gate
+    // (Wave-1 Weapon 2, Weapon5 Rocket reward, Final-Round Zapper)
+    // and the Orbit Splash selection lock; locked/out-of-range presses
+    // are ignored entirely, so callers never need their own checks.
+    void SelectWeapon(int slotIndex);
 
     // Identifies WHICH active shield stops a threat traveling along
     // threatTravelDir, or PlayerShieldKind::None when damage gets through.

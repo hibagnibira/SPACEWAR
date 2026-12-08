@@ -1,0 +1,26 @@
+{
+  "name": "Bevelsmith.Editor",
+  "rootNamespace": "Bevelsmith",
+  "references": [
+    "Bevelsmith.Runtime",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro",
+    "Unity.InputSystem"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [
+    { "name": "com.unity.ugui", "expression": "1.0.0", "define": "BEVELSMITH_UGUI" },
+    { "name": "com.unity.ugui", "expression": "2.0.0", "define": "BEVELSMITH_TMP" },
+    { "name": "com.unity.textmeshpro", "expression": "1.0.0", "define": "BEVELSMITH_TMP" },
+    { "name": "com.unity.inputsystem", "expression": "1.7.0", "define": "BEVELSMITH_INPUTSYSTEM" }
+  ],
+  "noEngineReferences": false
+}

@@ -1,0 +1,85 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Theme" path="res://ui_kit/theme.tres" id="1_theme_tres"]
+
+[ext_resource type="Script" path="res://addons/bevelsmith_ui/screens/confirm_popup.gd" id="2_confirm_popup_gd"]
+
+[ext_resource type="Shader" path="res://addons/bevelsmith_ui/core/dither.gdshader" id="3_dither_gdshader"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_dim_1"]
+shader = ExtResource("3_dither_gdshader")
+shader_parameter/progress = 0.5
+shader_parameter/pixel_size = 1.0
+shader_parameter/color = Color(0.0118, 0.0118, 0.0275, 1)
+
+[node name="ConfirmPopup" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+process_mode = 3
+theme = ExtResource("1_theme_tres")
+script = ExtResource("2_confirm_popup_gd")
+
+[node name="Dim" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 0
+material = SubResource("ShaderMaterial_dim_1")
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Panel" type="PanelContainer" parent="Center"]
+layout_mode = 2
+unique_name_in_owner = true
+custom_minimum_size = Vector2(160, 0)
+
+[node name="VBox" type="VBoxContainer" parent="Center/Panel"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+unique_name_in_owner = true
+theme_type_variation = &"HeaderLabel"
+autowrap_mode = 3
+horizontal_alignment = 1
+text = "Are you sure?"
+
+[node name="Text" type="Label" parent="Center/Panel/VBox"]
+layout_mode = 2
+unique_name_in_owner = true
+autowrap_mode = 3
+horizontal_alignment = 1
+visible = false
+text = ""
+
+[node name="Buttons" type="HBoxContainer" parent="Center/Panel/VBox"]
+layout_mode = 2
+unique_name_in_owner = true
+alignment = 1
+theme_override_constants/separation = 8
+
+[node name="Cancel" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "Cancel"
+
+[node name="Ok" type="Button" parent="Center/Panel/VBox/Buttons"]
+layout_mode = 2
+mouse_default_cursor_shape = 2
+unique_name_in_owner = true
+text = "OK"

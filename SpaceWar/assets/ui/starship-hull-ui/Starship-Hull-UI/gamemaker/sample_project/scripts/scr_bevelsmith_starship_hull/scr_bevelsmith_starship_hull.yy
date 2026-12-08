@@ -1,0 +1,10 @@
+{
+  "$GMScript":"v1",
+  "%Name":"scr_bevelsmith_starship_hull",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"scr_bevelsmith_starship_hull",
+  "parent":{"name":"BevelsmithSample","path":"BevelsmithSample.yyp",},
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

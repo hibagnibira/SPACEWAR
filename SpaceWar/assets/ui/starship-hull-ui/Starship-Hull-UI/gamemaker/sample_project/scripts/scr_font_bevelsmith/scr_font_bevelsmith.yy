@@ -1,0 +1,10 @@
+{
+  "$GMScript":"v1",
+  "%Name":"scr_font_bevelsmith",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"scr_font_bevelsmith",
+  "parent":{"name":"BevelsmithSample","path":"BevelsmithSample.yyp",},
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

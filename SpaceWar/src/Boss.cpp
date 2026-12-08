@@ -8,6 +8,7 @@
 // fraction — volleys are queued here and spawned by Game.
 
 #include "Boss.h"
+#include "UiKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,9 +41,10 @@ namespace
     constexpr float BOB_AMPLITUDE       = 14.0f;
     constexpr float BOB_RATE            = 0.9f;
 
-    // Death strip playback: frames 3..end of the 12-frame sheet, spread
-    // over DEATH_DURATION — noticeably slower than a normal enemy pop.
-    constexpr int   DEATH_START_FRAME   = 3;
+    // Death strip playback: frames 4..end of the 12-frame sheet (the
+    // first three frames are skipped), spread over DEATH_DURATION —
+    // noticeably slower than a normal enemy pop.
+    constexpr int   DEATH_START_FRAME   = 4;
     constexpr float DEATH_FPS           = 3.0f;  // strip frames per second
 
     // Shield strip playback while the bubble is up.
@@ -392,7 +394,7 @@ void Boss::DrawShield() const
 }
 
 // ----------------------------------------------------------------------------
-// DrawDeath — destruction strip, frames 3..end, slow and dramatic.
+// DrawDeath — destruction strip, frames 4..end, slow and dramatic.
 // ----------------------------------------------------------------------------
 void Boss::DrawDeath() const
 {
@@ -432,46 +434,38 @@ void Boss::DrawHealthBar(int screenWidth) const
 {
     if (m_dying && m_deathTimer > DEATH_DURATION * 0.4f) return;
 
+    // Top-centre boss readout built from the Starship Hull kit: inset
+    // well + red hp fill sprite + BMFont label. frac is the real
+    // hull health fraction (shield state is a separate mechanic and
+    // is not drawn as a second bar).
     constexpr int BAR_W = 520;
-    constexpr int BAR_H = 16;
+    constexpr int BAR_H = 18;
     const int x = (screenWidth - BAR_W) / 2;
-    const int y = 26;
+    const int y = 48; // below the top-centre SCORE readout
+    const UiKit& kit = GetUiKit();
 
-    DrawRectangle(x - 2, y - 2, BAR_W + 4, BAR_H + 4, Color{ 10, 12, 24, 220 });
-    DrawRectangleLines(x - 2, y - 2, BAR_W + 4, BAR_H + 4, Color{ 90, 110, 160, 255 });
-
-    const float frac = HealthFraction();
-    const int fillW = static_cast<int>(BAR_W * frac);
-    Color fill;
-    if (frac > 0.5f)      fill = Color{ 80, 220, 110, 255 };  // healthy green
-    else if (frac > 0.25f) fill = Color{ 240, 200, 60, 255 };  // amber
-    else                  fill = Color{ 235, 70, 60, 255 };    // critical red
-
-    if (fillW > 0)
-    {
-        DrawRectangle(x, y, fillW, BAR_H, fill);
-        DrawRectangle(x, y, fillW, 4, Color{ 255, 255, 255, 60 }); // top sheen
-    }
+    DrawUiBar(static_cast<float>(x), static_cast<float>(y),
+              static_cast<float>(BAR_W), static_cast<float>(BAR_H),
+              HealthFraction(), kit.barFillHp, WHITE);
 
     const char* label = TextFormat("BOSS  %d / %d", static_cast<int>(m_health),
                                    static_cast<int>(m_maxHealth));
-    const int labelW = MeasureText(label, 14);
-    DrawText(label, x + (BAR_W - labelW) / 2, y + BAR_H + 6, 14, RAYWHITE);
+    const int labelW = PixelTextWidth(label, 1);
+    DrawPixelText(label, x + (BAR_W - labelW) / 2, y + BAR_H + 5, 1,
+                  Color{ 255, 215, 80, 255 });
 }
 
 // ----------------------------------------------------------------------------
 // DrawHitCounter — side-screen "xN" combo-style feedback. Purely visual.
 // ----------------------------------------------------------------------------
-void Boss::DrawHitCounter(int screenWidth, int screenHeight) const
+void Boss::DrawHitCounter(int screenWidth, int /*screenHeight*/) const
 {
     if (m_dying || m_hitCounter <= 0) return;
 
-    const char* text = TextFormat("x%d", m_hitCounter);
-    const int size = 22;
-    const int tx = screenWidth - MeasureText(text, size) - 40;
-    const int ty = screenHeight / 2;
-    // Dark backing so the counter reads over any background.
-    DrawRectangle(tx - 8, ty - 8, MeasureText(text, size) + 16, size + 16,
-                  Color{ 8, 12, 26, 200 });
-    DrawText(text, tx, ty, size, Color{ 255, 210, 90, 255 });
+    // "HITS: 024" beside the top-centre health bar — counts every
+    // landed projectile hit registered by TakeDamage.
+    const char* text = TextFormat("HITS: %03d", m_hitCounter);
+    const int tx = screenWidth / 2 + 275;
+    const int ty = 32;
+    DrawPixelText(text, tx, ty, 2, Color{ 255, 214, 120, 255 });
 }

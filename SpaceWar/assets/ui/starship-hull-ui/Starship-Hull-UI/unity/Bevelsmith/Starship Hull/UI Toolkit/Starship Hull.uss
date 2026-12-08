@@ -1,0 +1,783 @@
+/* Starship Hull: Bevelsmith UI Toolkit theme (look only). Sizes are in pixels at this kit's 1x export scale. */
+/* Use it through the Theme .tss (Panel Settings > Theme Style Sheet). Generated: edits are lost on re-export. */
+
+/* Whole panel: the pixel font size (drawn 1:1) and the text colour on panels. Fonts come from the Font.uss file. */
+
+:root {
+    font-size: 7px;
+    color: rgb(188, 208, 220);
+    --unity-cursor-color: rgb(188, 208, 220);
+    -unity-font-style: normal;
+}
+
+/* Utility classes for your own elements */
+
+.bevel-panel {
+    background-image: url("../Sprites/panel.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 7;
+    -unity-slice-top: 7;
+    -unity-slice-right: 9;
+    -unity-slice-bottom: 9;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    padding: 9px 11px 11px 9px;
+    color: rgb(188, 208, 220);
+}
+
+.bevel-inset {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    padding: 2px 3px 2px 3px;
+    color: rgb(188, 208, 220);
+}
+
+.bevel-tooltip {
+    background-image: url("../Sprites/tooltip.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 4;
+    -unity-slice-top: 4;
+    -unity-slice-right: 5;
+    -unity-slice-bottom: 5;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    padding: 4px 6px 5px 5px;
+    color: rgb(188, 208, 220);
+}
+
+.bevel-slot {
+    background-image: url("../Sprites/slot.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 20px;
+    height: 20px;
+    border-width: 0;
+    border-radius: 0;
+}
+
+.bevel-slot:hover {
+    background-image: url("../Sprites/slot_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.bevel-slot--selected {
+    background-image: url("../Sprites/slot_selected.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.bevel-separator {
+    background-image: url("../Sprites/separator_h.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 0;
+    -unity-slice-top: 0;
+    -unity-slice-right: 0;
+    -unity-slice-bottom: 0;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    height: 2px;
+    flex-shrink: 0;
+    border-width: 0;
+    border-radius: 0;
+}
+
+.bevel-separator-vertical {
+    background-image: url("../Sprites/separator_v.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 0;
+    -unity-slice-top: 0;
+    -unity-slice-right: 0;
+    -unity-slice-bottom: 0;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    width: 2px;
+    flex-shrink: 0;
+    border-width: 0;
+    border-radius: 0;
+}
+
+.bevel-header {
+    color: rgb(171, 255, 196);
+}
+
+.bevel-hint {
+    color: rgba(188, 208, 220, 0.502);
+}
+
+/* Button (normal, hover, focus = hover as in the uGUI prefabs, pressed, disabled) */
+
+.unity-button {
+    background-image: url("../Sprites/button_normal.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    padding: 4px 6px 5px 6px;
+    min-height: 22px;
+    min-width: 20px;
+    margin: 1px;
+    color: rgb(8, 9, 13);
+    -unity-text-align: middle-center;
+    white-space: nowrap;
+}
+
+.unity-button:hover,
+.unity-button:focus {
+    background-image: url("../Sprites/button_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-type: tiled;
+    color: rgb(8, 9, 13);
+}
+
+.unity-button:active,
+.unity-button:hover:active {
+    background-image: url("../Sprites/button_pressed.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-type: tiled;
+    color: rgb(8, 9, 13);
+    padding: 5px 6px 4px 6px;
+}
+
+.unity-button:disabled,
+.unity-button:disabled:hover {
+    background-image: url("../Sprites/button_disabled.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-type: tiled;
+    color: rgb(47, 47, 48);
+    opacity: 1;
+}
+
+/* Toggle as a checkbox; add the class bevel-switch to a Toggle for the on/off switch art */
+
+.unity-toggle {
+    color: rgb(188, 208, 220);
+}
+
+.unity-toggle__input {
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    border-radius: 0;
+}
+
+.unity-toggle > .unity-toggle__input > .unity-toggle__checkmark {
+    background-image: url("../Sprites/checkbox_off.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 11px;
+    height: 11px;
+    border-width: 0;
+    border-radius: 0;
+    margin: 0;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.unity-toggle:checked > .unity-toggle__input:checked > .unity-toggle__checkmark {
+    background-image: url("../Sprites/checkbox_on.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.unity-toggle__text,
+.unity-toggle__label {
+    color: rgb(188, 208, 220);
+    margin-left: 3px;
+}
+
+.bevel-switch > .unity-toggle__input > .unity-toggle__checkmark {
+    background-image: url("../Sprites/toggle_off.png");
+    background-color: rgba(0, 0, 0, 0);
+    width: 18px;
+    height: 10px;
+}
+
+.bevel-switch:checked > .unity-toggle__input:checked > .unity-toggle__checkmark {
+    background-image: url("../Sprites/toggle_on.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.bevel-switch:disabled > .unity-toggle__input > .unity-toggle__checkmark {
+    background-image: url("../Sprites/toggle_off_disabled.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.bevel-switch:checked:disabled > .unity-toggle__input:checked > .unity-toggle__checkmark {
+    background-image: url("../Sprites/toggle_on_disabled.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+/* Radio button */
+
+.unity-radio-button {
+    color: rgb(188, 208, 220);
+}
+
+.unity-radio-button__input {
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    border-radius: 0;
+}
+
+.unity-radio-button > .unity-radio-button__input > .unity-radio-button__checkmark-background {
+    background-image: url("../Sprites/radio_off.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 11px;
+    height: 11px;
+    border-width: 0;
+    border-radius: 0;
+    margin: 0;
+    padding: 0;
+    flex-shrink: 0;
+}
+
+.unity-radio-button:checked > .unity-radio-button__input > .unity-radio-button__checkmark-background {
+    background-image: url("../Sprites/radio_on.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.unity-radio-button__checkmark {
+    display: none;
+}
+
+.unity-radio-button__text {
+    color: rgb(188, 208, 220);
+    margin-left: 3px;
+}
+
+/* Slider: the inset as the track, the grabber sprite as the handle */
+
+.unity-base-slider--horizontal .unity-base-slider__tracker {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    height: 7px;
+    margin-top: -3px;
+}
+
+.unity-base-slider--horizontal .unity-base-slider__dragger {
+    background-image: url("../Sprites/slider_grabber_normal.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 7px;
+    height: 13px;
+    border-width: 0;
+    border-radius: 0;
+    margin-top: -6px;
+    margin-left: 0;
+}
+
+.unity-base-slider--horizontal .unity-base-slider__dragger:hover {
+    background-image: url("../Sprites/slider_grabber_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+}
+
+.unity-base-slider__dragger-border {
+    display: none;
+}
+
+.unity-slider {
+    min-height: 13px;
+}
+
+.unity-base-slider__drag-container {
+    min-height: 13px;
+}
+
+/* Progress bar: the inset with the bar fill */
+
+.unity-progress-bar__background {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    height: 8px;
+    min-height: 8px;
+    padding: 0;
+}
+
+.unity-progress-bar__progress {
+    background-image: url("../Sprites/bar_fill.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 0;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 0;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    height: auto;
+}
+
+.unity-progress-bar__title {
+    color: rgb(188, 208, 220);
+}
+
+/* Text field */
+
+.unity-base-text-field__input,
+.unity-text-field__input {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    padding: 2px 3px 2px 3px;
+    min-height: 22px;
+    color: rgb(188, 208, 220);
+    --unity-cursor-color: rgb(188, 208, 220);
+}
+
+.unity-base-text-field__input--placeholder,
+.unity-base-text-field__input--placeholder > .unity-text-element {
+    color: rgba(188, 208, 220, 0.502);
+}
+
+.unity-base-text-field:focus .unity-base-text-field__input,
+.unity-base-text-field__input:hover {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-type: sliced;
+}
+
+/* Dropdown: a button face with the arrow; its open list uses the panel */
+
+.unity-base-popup-field__input {
+    background-image: url("../Sprites/button_normal.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    padding: 4px 6px 5px 6px;
+    min-height: 22px;
+    color: rgb(8, 9, 13);
+}
+
+.unity-base-popup-field__input:hover {
+    background-image: url("../Sprites/button_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-type: tiled;
+    color: rgb(8, 9, 13);
+}
+
+.unity-base-popup-field__text {
+    color: rgb(8, 9, 13);
+    -unity-text-align: middle-left;
+}
+
+.unity-base-popup-field__input:hover .unity-base-popup-field__text {
+    color: rgb(8, 9, 13);
+}
+
+.unity-base-popup-field__arrow {
+    background-image: url("../Sprites/arrow_down.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 7px;
+    height: 5px;
+    border-width: 0;
+    border-radius: 0;
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    margin-left: 2px;
+    flex-shrink: 0;
+}
+
+.unity-base-popup-field:disabled .unity-base-popup-field__input {
+    background-image: url("../Sprites/button_disabled.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-type: tiled;
+    color: rgb(47, 47, 48);
+}
+
+.unity-base-popup-field:disabled .unity-base-popup-field__text {
+    color: rgb(47, 47, 48);
+}
+
+.unity-base-dropdown__container-inner {
+    background-image: url("../Sprites/panel.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 7;
+    -unity-slice-top: 7;
+    -unity-slice-right: 9;
+    -unity-slice-bottom: 9;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    padding: 7px 9px 9px 7px;
+}
+
+.unity-base-dropdown__container-outer {
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    border-radius: 0;
+}
+
+.unity-base-dropdown__item {
+    background-color: rgba(0, 0, 0, 0);
+    min-height: 14px;
+    color: rgb(188, 208, 220);
+}
+
+.unity-base-dropdown__item:hover,
+.unity-base-dropdown__item:focus,
+.unity-base-dropdown__item:checked {
+    background-image: url("../Sprites/button_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 4;
+    -unity-slice-top: 5;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 5;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    color: rgb(8, 9, 13);
+}
+
+.unity-base-dropdown__item .unity-base-dropdown__label {
+    color: rgb(188, 208, 220);
+}
+
+.unity-base-dropdown__item:hover .unity-base-dropdown__label,
+.unity-base-dropdown__item:focus .unity-base-dropdown__label,
+.unity-base-dropdown__item:checked .unity-base-dropdown__label {
+    color: rgb(8, 9, 13);
+}
+
+.unity-base-dropdown__checkmark {
+    -unity-background-image-tint-color: rgb(8, 9, 13);
+}
+
+/* Scroll bars (ScrollView, ListView): the inset as the track, the scroll thumb sprites; no arrow buttons */
+
+.unity-scroller--vertical {
+    width: 20px;
+    min-width: 20px;
+}
+
+.unity-scroller--horizontal {
+    height: 20px;
+    min-height: 20px;
+}
+
+.unity-scroller__low-button,
+.unity-scroller__high-button {
+    display: none;
+}
+
+.unity-scroller__slider,
+.unity-scroller.unity-scroller--vertical > .unity-scroller__slider,
+.unity-scroller.unity-scroller--horizontal > .unity-scroller__slider {
+    margin: 0;
+    padding: 0;
+}
+
+.unity-scroller.unity-scroller--vertical > .unity-scroller__slider {
+    width: 20px;
+    min-width: 20px;
+}
+
+.unity-scroller.unity-scroller--horizontal > .unity-scroller__slider {
+    height: 20px;
+    min-height: 20px;
+}
+
+.unity-scroller .unity-scroller__slider .unity-base-slider__tracker {
+    background-image: url("../Sprites/inset.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 2;
+    -unity-slice-top: 2;
+    -unity-slice-right: 2;
+    -unity-slice-bottom: 2;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    margin: 0;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: auto;
+    width: auto;
+    position: absolute;
+}
+
+.unity-scroller .unity-scroller__slider .unity-base-slider__drag-container {
+    margin: 0;
+    min-height: 0;
+}
+
+.unity-scroller .unity-scroller__slider .unity-base-slider__dragger {
+    background-image: url("../Sprites/scroll_thumb_normal.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 4;
+    -unity-slice-top: 4;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 4;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    margin: 0;
+    min-width: 20px;
+    min-height: 20px;
+}
+
+.unity-scroller--vertical .unity-scroller__slider .unity-base-slider__dragger {
+    width: 20px;
+    left: 0;
+}
+
+.unity-scroller.unity-scroller--vertical .unity-scroller__slider .unity-base-slider__tracker {
+    width: 20px;
+    left: 0;
+}
+
+.unity-scroller.unity-scroller--horizontal .unity-scroller__slider .unity-base-slider__tracker {
+    height: 20px;
+    top: 0;
+}
+
+.unity-scroller--horizontal .unity-scroller__slider .unity-base-slider__dragger {
+    height: 20px;
+    top: 0;
+}
+
+.unity-scroller .unity-scroller__slider .unity-base-slider__dragger:hover {
+    background-image: url("../Sprites/scroll_thumb_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 4;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 4;
+    -unity-slice-type: tiled;
+}
+
+.unity-scroller .unity-scroller__slider .unity-base-slider__dragger:active {
+    background-image: url("../Sprites/scroll_thumb_pressed.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 4;
+    -unity-slice-top: 4;
+    -unity-slice-right: 4;
+    -unity-slice-bottom: 4;
+    -unity-slice-type: tiled;
+}
+
+/* Tabs (TabView): tab art per state, the panel under the tabs */
+
+.unity-tab-view__header-container {
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    border-radius: 0;
+}
+
+.unity-tab__header {
+    background-image: url("../Sprites/tab_unselected.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 6;
+    -unity-slice-top: 8;
+    -unity-slice-right: 6;
+    -unity-slice-bottom: 0;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    padding: 7px 7px 1px 7px;
+    min-height: 16px;
+    margin-right: 1px;
+    color: rgb(188, 208, 220);
+}
+
+.unity-tab__header:hover {
+    background-image: url("../Sprites/tab_hover.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 6;
+    -unity-slice-top: 8;
+    -unity-slice-right: 6;
+    -unity-slice-bottom: 0;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    color: rgb(188, 208, 220);
+}
+
+.unity-tab__header:checked,
+.unity-tab__header:checked:hover {
+    background-image: url("../Sprites/tab_selected.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 6;
+    -unity-slice-top: 8;
+    -unity-slice-right: 6;
+    -unity-slice-bottom: 0;
+    -unity-slice-type: sliced;
+    border-width: 0;
+    border-radius: 0;
+    color: rgb(188, 208, 220);
+}
+
+.unity-tab__header:disabled {
+    background-image: url("../Sprites/tab_disabled.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-slice-left: 6;
+    -unity-slice-top: 8;
+    -unity-slice-right: 6;
+    -unity-slice-bottom: 0;
+    -unity-slice-type: sliced;
+    color: rgb(189, 191, 192);
+    opacity: 1;
+}
+
+.unity-tab__header-label {
+    color: rgb(188, 208, 220);
+    padding: 0;
+    margin: 0;
+    -unity-text-align: middle-center;
+}
+
+.unity-tab__header:hover .unity-tab__header-label {
+    color: rgb(188, 208, 220);
+}
+
+.unity-tab__header:checked .unity-tab__header-label,
+.unity-tab__header:checked:hover .unity-tab__header-label {
+    color: rgb(188, 208, 220);
+}
+
+.unity-tab__header:disabled .unity-tab__header-label {
+    color: rgb(189, 191, 192);
+}
+
+.unity-tab__header > .unity-tab__header-underline,
+.unity-tab__header:hover > .unity-tab__header-underline,
+.unity-tab__header:checked > .unity-tab__header-underline {
+    display: none;
+}
+
+.unity-tab-view__content-container {
+    background-image: url("../Sprites/panel.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-slice-left: 7;
+    -unity-slice-top: 7;
+    -unity-slice-right: 9;
+    -unity-slice-bottom: 9;
+    -unity-slice-scale: 1px;
+    -unity-slice-type: tiled;
+    border-width: 0;
+    border-radius: 0;
+    padding: 9px 11px 11px 9px;
+    color: rgb(188, 208, 220);
+}
+
+/* Foldout: the arrow sprite, turned while closed */
+
+.unity-foldout__toggle > .unity-toggle__input > .unity-foldout__checkmark.unity-toggle__checkmark {
+    background-image: url("../Sprites/arrow_down.png");
+    background-color: rgba(0, 0, 0, 0);
+    -unity-background-image-tint-color: rgb(255, 255, 255);
+    -unity-background-scale-mode: stretch-to-fill;
+    width: 7px;
+    height: 5px;
+    border-width: 0;
+    border-radius: 0;
+    rotate: -90deg;
+    margin-right: 2px;
+    flex-shrink: 0;
+}
+
+.unity-foldout__toggle:checked > .unity-toggle__input:checked > .unity-foldout__checkmark.unity-toggle__checkmark {
+    background-image: url("../Sprites/arrow_down.png");
+    background-color: rgba(0, 0, 0, 0);
+    rotate: 0deg;
+}
+
+.unity-foldout__text {
+    color: rgb(188, 208, 220);
+}

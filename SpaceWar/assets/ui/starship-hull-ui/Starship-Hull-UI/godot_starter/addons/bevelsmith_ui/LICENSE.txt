@@ -1,0 +1,5 @@
+Bevelsmith UI addon - licence
+
+This addon comes with kits exported from Bevelsmith (https://denizlabs.itch.io/bevelsmith).
+You may use it, change it and ship it inside your own games and apps, free or commercial.
+You may not sell or share the addon on its own (as an asset, plugin or template).

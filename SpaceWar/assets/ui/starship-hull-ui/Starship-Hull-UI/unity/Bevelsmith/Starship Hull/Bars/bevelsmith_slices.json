@@ -1,0 +1,33 @@
+{
+  "format": 2,
+  "kit": "Starship Hull",
+  "pixelsPerUnit": 100,
+  "scale": 1,
+  "pieces": [
+    {
+      "name": "bar_fill_hp",
+      "left": 2,
+      "top": 0,
+      "right": 2,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "bar_fill_mp",
+      "left": 2,
+      "top": 0,
+      "right": 2,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "bar_fill_xp",
+      "left": 2,
+      "top": 0,
+      "right": 2,
+      "bottom": 0,
+      "tiled": false
+    }
+  ],
+  "cursors": []
+}

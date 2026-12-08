@@ -1,0 +1,13 @@
+folder,name,duration_s,loudness_lufs,peak_dbfs,description
+,cancel,0.22,-20,-10,"Cancel: soft falling tone for close, decline and no"
+,click-sharp,0.039,-20,-5.1,"Crisp button click: short, bright and precise"
+,click-soft,0.053,-20,-7.4,Soft button click: gentle tap for menus and buttons
+,confirm,0.282,-20,-9.2,"Confirm: bright rising chime for OK, accept and select"
+,error,0.31,-20,-13.2,Error buzz: two low dissonant beeps for invalid actions
+,hover,0.045,-24,-14.6,Hover tick: tiny highlight sound when the cursor moves over a button
+,menu-open,0.304,-20,-4.9,Menu open: airy rising swoosh with a soft blip
+,notification,0.7,-20,-8.6,Notification: three-note bell chime for alerts and new events
+,popup,0.16,-20,-8.6,Popup: bubbly pop when a window or dialog appears
+,purchase,0.488,-18,-9,Purchase: register ka-ching with a sparkle for shops and coins
+,toggle-off,0.148,-20,-7.2,Toggle off: switch flips off with a falling two-tone blip
+,toggle-on,0.148,-20,-7,Toggle on: switch flips on with a rising two-tone blip

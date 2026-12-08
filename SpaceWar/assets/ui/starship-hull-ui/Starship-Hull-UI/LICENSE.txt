@@ -1,0 +1,13 @@
+Starship Hull UI - licence
+
+ART (the PNGs, the Godot theme, the font, the window skin and the .aseprite file)
+Free to use in any project, free or commercial: games, apps, videos, prototypes, game jams.
+Edit it as much as you like. Credit is not required, but appreciated:
+  "UI: Starship Hull UI by denizlabs, made with Bevelsmith"
+
+Please don't resell or re-upload the pack itself (as it is, or as part of another asset pack).
+
+CODE (addons/bevelsmith_ui/, the Unity and GameMaker setup scripts, the starter's scripts)
+You may use and change it in your own games and apps, including commercial ones.
+It is not covered by the art licence above: don't redistribute or sell the code on its own or as part
+of another tool, template or asset pack.

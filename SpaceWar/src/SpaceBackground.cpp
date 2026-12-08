@@ -494,7 +494,7 @@ void SpaceBackground::Draw(const Camera2D& camera) const
 
 // ----------------------------------------------------------------------------
 // DrawGalaxyTravel
-// Screen-space warp backdrop for the T-key transportation sequence: the
+// Screen-space warp backdrop for the galaxy-transportation sequence: the
 // existing distant-galaxy sprite swells from a small off-center swirl to
 // fill the whole screen at peak coverage, then recedes to reveal the
 // destination. cover is expected as 0 -> 1 -> 0 across the sequence.
@@ -697,4 +697,23 @@ void SpaceBackground::DrawChunkGalaxies(const Camera2D& camera) const
                            { 0.0f, 0.0f }, 0.0f, tint);
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// DrawGalaxySprite
+// Final Round reward pickup: the same galaxy sprite the procedural field
+// uses, centered on an arbitrary world position at a caller-chosen size.
+// ----------------------------------------------------------------------------
+void SpaceBackground::DrawGalaxySprite(Vector2 worldPos, float worldSize) const
+{
+    if (m_galaxy.id == 0 || worldSize <= 0.0f)
+    {
+        return;
+    }
+    const Rectangle src = { 0.0f, 0.0f, 1254.0f, 1254.0f };
+    const Rectangle dest = { worldPos.x - worldSize * 0.5f,
+                             worldPos.y - worldSize * 0.5f,
+                             worldSize, worldSize };
+    DrawTexturePro(m_galaxy, src, dest, { 0.0f, 0.0f }, 0.0f,
+                   Color{ 255, 255, 255, 245 });
 }

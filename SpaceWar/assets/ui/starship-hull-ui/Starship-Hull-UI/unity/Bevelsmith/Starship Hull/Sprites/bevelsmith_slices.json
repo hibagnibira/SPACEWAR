@@ -1,0 +1,200 @@
+{
+  "format": 2,
+  "kit": "Starship Hull",
+  "pixelsPerUnit": 100,
+  "scale": 1,
+  "screen": {
+    "width": 384,
+    "height": 216
+  },
+  "font": {
+    "fnt": "../Font/font.fnt",
+    "png": "../Font/font.png",
+    "size": 7,
+    "lineHeight": 12
+  },
+  "colors": {
+    "text": "#08090dff",
+    "textHover": "#08090dff",
+    "textPressed": "#08090dff",
+    "textDisabled": "#2f2f30ff",
+    "label": "#bcd0dcff",
+    "header": "#abffc4ff",
+    "hint": "#bcd0dc80",
+    "tabSelected": "#bcd0dcff",
+    "tabUnselected": "#bcd0dcff",
+    "tabHover": "#bcd0dcff",
+    "tabDisabled": "#bdbfc0ff",
+    "tooltip": "#bcd0dcff",
+    "inset": "#bcd0dcff",
+    "insetPlaceholder": "#bcd0dc80"
+  },
+  "tabDrop": 2,
+  "tabLabelTop": [
+    6,
+    7
+  ],
+  "pieces": [
+    {
+      "name": "panel",
+      "left": 7,
+      "top": 7,
+      "right": 9,
+      "bottom": 9,
+      "tiled": true
+    },
+    {
+      "name": "button_normal",
+      "left": 4,
+      "top": 5,
+      "right": 4,
+      "bottom": 5,
+      "tiled": true
+    },
+    {
+      "name": "button_hover",
+      "left": 4,
+      "top": 5,
+      "right": 4,
+      "bottom": 5,
+      "tiled": true
+    },
+    {
+      "name": "button_pressed",
+      "left": 4,
+      "top": 5,
+      "right": 4,
+      "bottom": 5,
+      "tiled": true
+    },
+    {
+      "name": "button_disabled",
+      "left": 4,
+      "top": 5,
+      "right": 4,
+      "bottom": 5,
+      "tiled": true
+    },
+    {
+      "name": "inset",
+      "left": 2,
+      "top": 2,
+      "right": 2,
+      "bottom": 2,
+      "tiled": false
+    },
+    {
+      "name": "bar_fill",
+      "left": 2,
+      "top": 0,
+      "right": 2,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "tab_selected",
+      "left": 6,
+      "top": 8,
+      "right": 6,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "tab_unselected",
+      "left": 6,
+      "top": 8,
+      "right": 6,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "tab_hover",
+      "left": 6,
+      "top": 8,
+      "right": 6,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "tab_disabled",
+      "left": 6,
+      "top": 8,
+      "right": 6,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "tooltip",
+      "left": 4,
+      "top": 4,
+      "right": 5,
+      "bottom": 5,
+      "tiled": false
+    },
+    {
+      "name": "scroll_thumb_normal",
+      "left": 4,
+      "top": 4,
+      "right": 4,
+      "bottom": 4,
+      "tiled": true
+    },
+    {
+      "name": "scroll_thumb_hover",
+      "left": 4,
+      "top": 4,
+      "right": 4,
+      "bottom": 4,
+      "tiled": true
+    },
+    {
+      "name": "scroll_thumb_pressed",
+      "left": 4,
+      "top": 4,
+      "right": 4,
+      "bottom": 4,
+      "tiled": true
+    },
+    {
+      "name": "separator_h",
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "separator_v",
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "tiled": false
+    },
+    {
+      "name": "focus_frame",
+      "left": 3,
+      "top": 3,
+      "right": 3,
+      "bottom": 3,
+      "tiled": false
+    }
+  ],
+  "cursors": [
+    {
+      "name": "cursor_normal",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "name": "cursor_hover",
+      "x": 2,
+      "y": 0
+    },
+    {
+      "name": "cursor_pressed",
+      "x": 2,
+      "y": 0
+    }
+  ]
+}
