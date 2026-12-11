@@ -7,6 +7,7 @@
 #include "Player.h"
 #include "UnlockProgress.h"
 #include "UiKit.h"
+#include "GameSettings.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -210,11 +211,11 @@ namespace
         return LoadMusicStream(debugPath.c_str());
     }
 
-    void PlaySoundSafe(Sound sound)
+    void PlaySoundSafe(const Sound& sound)
     {
         if (sound.stream.sampleRate > 0)
         {
-            PlaySound(sound);
+            PlaySfx(sound); // scaled by the applied SFX volume
         }
     }
 }
@@ -377,7 +378,7 @@ void Player::LoadAudio()
     for (int i = 0; i < WEAPON_TYPE_COUNT; ++i)
     {
         m_weaponSounds[i] = LoadPlayerSound(WEAPON_SOUND_FILES[i]);
-        SetSoundVolume(m_weaponSounds[i], 0.70f);
+        SetSfxVolume(m_weaponSounds[i], 0.70f);
     }
 
     m_accelerationSound   = LoadPlayerSound("acceleration.wav");
@@ -394,19 +395,19 @@ void Player::LoadAudio()
     m_explosionSound2     = LoadPlayerSound("explosion 2.wav");
     m_respawnSound        = LoadPlayerSound("respawn.wav");
 
-    SetSoundVolume(m_accelerationSound,  0.80f);
-    SetSoundVolume(m_boostShieldSound,   0.80f);
-    SetSoundVolume(m_dirShieldSound,     0.80f);
-    SetSoundVolume(m_shieldsEndingSound, 0.80f);
-    SetSoundVolume(m_boostEndingSound,   0.70f);
-    SetSoundVolume(m_shieldImpactSound,  0.90f);
-    SetSoundVolume(m_healingShieldSound, 0.80f);
-    SetSoundVolume(m_healthChargeSound,  0.80f);
-    SetSoundVolume(m_healingStoneSound,  0.90f);
-    SetSoundVolume(m_playerDamageSound,  0.90f);
-    SetSoundVolume(m_explosionSound1,    1.00f);
-    SetSoundVolume(m_explosionSound2,    1.00f);
-    SetSoundVolume(m_respawnSound,       0.90f);
+    SetSfxVolume(m_accelerationSound,  0.80f);
+    SetSfxVolume(m_boostShieldSound,   0.80f);
+    SetSfxVolume(m_dirShieldSound,     0.80f);
+    SetSfxVolume(m_shieldsEndingSound, 0.80f);
+    SetSfxVolume(m_boostEndingSound,   0.70f);
+    SetSfxVolume(m_shieldImpactSound,  0.90f);
+    SetSfxVolume(m_healingShieldSound, 0.80f);
+    SetSfxVolume(m_healthChargeSound,  0.80f);
+    SetSfxVolume(m_healingStoneSound,  0.90f);
+    SetSfxVolume(m_playerDamageSound,  0.90f);
+    SetSfxVolume(m_explosionSound1,    1.00f);
+    SetSfxVolume(m_explosionSound2,    1.00f);
+    SetSfxVolume(m_respawnSound,       0.90f);
 
     m_engineMusic    = LoadPlayerMusic("spaceship.wav");
     m_alarmMusic     = LoadPlayerMusic("alarm.wav");
@@ -415,9 +416,10 @@ void Player::LoadAudio()
     m_alarmMusic.looping = true;
     m_heartbeatMusic.looping = true;
 
-    SetMusicVolume(m_engineMusic,    0.35f);
-    SetMusicVolume(m_alarmMusic,     0.55f);
-    SetMusicVolume(m_heartbeatMusic, 0.55f);
+    const float musicScale = GetGameSettings().musicVolume;
+    SetMusicVolume(m_engineMusic,    0.35f * musicScale);
+    SetMusicVolume(m_alarmMusic,     0.55f * musicScale);
+    SetMusicVolume(m_heartbeatMusic, 0.55f * musicScale);
 }
 
 void Player::UnloadAudio()
@@ -642,6 +644,7 @@ void Player::Heal(float healAmount)
         m_health = PLAYER_MAX_HEALTH;
     }
 }
+
 
 // ----------------------------------------------------------------------------
 // DrawHealthBar
@@ -886,8 +889,9 @@ void Player::Update(float dt, const Camera2D& camera)
             const float warn = EmergencyPulse();
             const float alert = std::min(1.0f,
                 0.15f + 0.55f * sev + warn * (0.30f + 0.45f * sev));
-            SetMusicVolume(m_alarmMusic,     0.65f * alert);
-            SetMusicVolume(m_heartbeatMusic, 0.55f * alert);
+            const float musicScale = GetGameSettings().musicVolume;
+            SetMusicVolume(m_alarmMusic,     0.65f * alert * musicScale);
+            SetMusicVolume(m_heartbeatMusic, 0.55f * alert * musicScale);
             UpdateMusicStream(m_alarmMusic);
             UpdateMusicStream(m_heartbeatMusic);
         }
@@ -897,9 +901,12 @@ void Player::Update(float dt, const Camera2D& camera)
         StopCriticalAudio();
     }
 
-    // Engine bed keeps streaming for the whole life of the ship.
+    // Engine bed keeps streaming for the whole life of the ship. Its
+    // volume is re-asserted every frame so an OPTIONS music-volume change
+    // takes effect without a reload.
     if (m_enginePlaying)
     {
+        SetMusicVolume(m_engineMusic, 0.35f * GetGameSettings().musicVolume);
         UpdateMusicStream(m_engineMusic);
     }
 

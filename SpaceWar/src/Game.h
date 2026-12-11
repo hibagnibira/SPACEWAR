@@ -54,6 +54,8 @@
 #include "SpaceBackground.h"
 #include "UnlockProgress.h"
 #include "HighScore.h"
+#include "MainMenu.h"
+#include "PauseMenu.h"
 
 enum class GameState
 {
@@ -80,6 +82,21 @@ private:
     int   m_screenHeight;
     float m_worldWidth;
     float m_worldHeight;
+
+    // Main Menu state: owns the title screen artwork/input and reports a
+    // single Action per frame. While m_mainMenuOpen is set, Update()
+    // returns before any gameplay code and Draw() renders only the menu —
+    // a real game state, not an overlay on live gameplay.
+    MainMenu m_mainMenu;
+    bool     m_mainMenuOpen;
+
+    // Pause Menu state: owns the centred overlay (RESUME / OPTIONS /
+    // MAIN MENU + confirmation) and reports a single Action per frame.
+    // While m_paused is set every gameplay update is suspended exactly
+    // like the dev menu; the HUD menu icon opens it (only where
+    // CanOpenPauseMenu allows) and only its own actions close it —
+    // ESC still quits the application.
+    PauseMenu m_pauseMenu;
 
     // Session unlock registry (declared before m_player so it is
     // constructed first — Game passes its address into the Player ctor).
@@ -369,7 +386,8 @@ private:
     int  m_devMenuSelection;
 
     // Pause (top-right menu icon): while true every gameplay update is
-    // suspended exactly like the dev menu; the icon or ESC resumes.
+    // suspended exactly like the dev menu; the Pause Menu owns input
+    // until RESUME or a confirmed return to the Main Menu.
     bool m_paused;
 
     // Menu-button press feedback: stamped with GetTime() on every icon
@@ -688,10 +706,10 @@ private:
     void DrawBlackHoleFlash() const;    // GameFX.cpp — 1s screen flash on contact
     void DrawGalaxyFlash() const;       // GameFX.cpp — 1s white flash on galaxy collect
     void DrawScreenFlash(float timer, float duration, Color color) const; // shared flash primitive
+    void DrawHudLogo() const;           // SPACEWAR logo art, top-left
     void DrawLifeHearts() const;        // 3-life HUD hearts + loss animation
     void PlayLifeLostSound();           // one-shot life-lost.wav
     void DrawPauseIcon() const;         // top-right pause button (clickable)
-    void DrawPausedOverlay() const;     // centred PAUSED readout while m_paused
     void DrawHudIconColumn() const;     // ability/status icons under menu btn
     void DrawAlarmIcon() const;         // blinking alert icon (alarms only)
     void DrawEnergyWaveHud() const;     // 10-segment EWAVE charge (W4+ unlock)
@@ -858,6 +876,10 @@ private:
     void UpdateDevMenu();
     void DevJumpToWave(int wave, bool testingGrants = true,
                        bool freshRun = true); // 1..6 — implemented waves only
+    void StartNewGame();  // Main Menu START: fresh run into Wave 1
+    void QuitGame();      // Main Menu QUIT: close window/audio and exit
+    bool CanOpenPauseMenu() const; // pause availability gate (cinematics etc.)
+    void ReturnToMainMenu();       // Pause Menu YES: discard run -> Main Menu
     void RestartCurrentLevel();   // life-loss restart: current wave only
     void PerformRespawn();        // 5s auto-respawn: level restart or boss resume
     void DrawDevMenu() const;

@@ -15,6 +15,9 @@ int main()
     // 1. Initialize window + audio device once. Game/Player load their
     //    permanent sound resources during construction.
     InitWindow(screenWidth, screenHeight, "SPACEWAR");
+    // ESC is reserved for pause/menu input — it must not close the window.
+    // Quitting is handled by the Main Menu QUIT option / window close button.
+    SetExitKey(KEY_NULL);
     SetTargetFPS(60);
     InitAudioDevice();
 

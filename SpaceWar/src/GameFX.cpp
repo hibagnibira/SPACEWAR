@@ -6,11 +6,13 @@
 // ============================================================================
 
 #include "Game.h"
+#include "GameSettings.h"
 #include "UiKit.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 // ----------------------------------------------------------------------------
 // Healing-stone collection FX (visual only — no gameplay effect)
@@ -255,7 +257,7 @@ namespace
             }
 
             explosionSound = LoadFxSound("assets/Sound effects/background/astroids_exploision1.wav");
-            if (explosionSound.frameCount > 0) SetSoundVolume(explosionSound, 0.65f);
+            if (explosionSound.frameCount > 0) SetSfxVolume(explosionSound, 0.65f);
         }
         ~ExplosionAssets()
         {
@@ -356,13 +358,13 @@ namespace
         EnemyAudioAssets()
         {
             shoot = LoadFxSound("assets/Sound effects/enemies/shooting enemy.mp3");
-            if (shoot.frameCount > 0) SetSoundVolume(shoot, 0.55f);
+            if (shoot.frameCount > 0) SetSfxVolume(shoot, 0.55f);
 
             stoneTouch = LoadFxSound("assets/Sound effects/enemies/stone touching.flac");
-            if (stoneTouch.frameCount > 0) SetSoundVolume(stoneTouch, 0.5f);
+            if (stoneTouch.frameCount > 0) SetSfxVolume(stoneTouch, 0.5f);
 
             alarm = LoadFxSound("assets/Sound effects/player/alarm.wav");
-            if (alarm.frameCount > 0) SetSoundVolume(alarm, 0.60f);
+            if (alarm.frameCount > 0) SetSfxVolume(alarm, 0.60f);
         }
         ~EnemyAudioAssets()
         {
@@ -405,7 +407,7 @@ namespace
                 hearts[i] = LoadFxTexture(rel.c_str());
             }
             sound = LoadFxSound("assets/Basic hearts/life lost.wav");
-            if (sound.frameCount > 0) SetSoundVolume(sound, 0.90f);
+            if (sound.frameCount > 0) SetSfxVolume(sound, 0.90f);
         }
         ~LifeLostAssets()
         {
@@ -422,6 +424,144 @@ namespace
         static LifeLostAssets assets;
         return assets;
     }
+
+    // Loads one of the supplied full-menus PNGs and removes its flat
+    // design-canvas background at load time: the mockups ship fully
+    // opaque on two flat greys ((176,179,180) and (212,212,212)), so
+    // pixels matching either canvas colour are keyed to alpha 0 before
+    // upload. The actual supplied file is the source — no substitute.
+    Texture2D LoadKeyedUiTexture(const char* relPath)
+    {
+        std::string path = relPath;
+        if (!FileExists(path.c_str()))
+        {
+            path = std::string("../../") + relPath;
+        }
+        Image img = LoadImage(path.c_str());
+        if (img.data == nullptr)
+        {
+            return Texture2D{};
+        }
+        // Key ONLY the canvas pixels connected to the image border:
+        // the button sprites legitimately contain the same grey tones
+        // inside their frames, so a global colour key would punch
+        // holes through them. Flood fill from the edges instead.
+        const int W = img.width;
+        const int H = img.height;
+        unsigned char* px = static_cast<unsigned char*>(img.data);
+        auto isCanvas = [&](int x, int y) -> bool
+        {
+            const unsigned char* p = px + ((size_t)y * W + x) * 4;
+            const int r = p[0], g = p[1], b = p[2];
+            return (std::abs(r - 176) <= 12 && std::abs(g - 179) <= 12 &&
+                    std::abs(b - 180) <= 12) ||
+                   (std::abs(r - 212) <= 8 && std::abs(g - 212) <= 8 &&
+                    std::abs(b - 212) <= 8);
+        };
+        std::vector<unsigned char> open(static_cast<size_t>(W) * H, 0);
+        std::vector<int> stack;
+        auto seed = [&](int x, int y)
+        {
+            const size_t idx = static_cast<size_t>(y) * W + x;
+            if (!open[idx] && isCanvas(x, y))
+            {
+                open[idx] = 1;
+                stack.push_back(static_cast<int>(idx));
+            }
+        };
+        for (int x = 0; x < W; ++x) { seed(x, 0); seed(x, H - 1); }
+        for (int y = 0; y < H; ++y) { seed(0, y); seed(W - 1, y); }
+        while (!stack.empty())
+        {
+            const int idx = stack.back();
+            stack.pop_back();
+            const int x = idx % W;
+            const int y = idx / W;
+            if (x > 0)     seed(x - 1, y);
+            if (x < W - 1) seed(x + 1, y);
+            if (y > 0)     seed(x, y - 1);
+            if (y < H - 1) seed(x, y + 1);
+        }
+        for (size_t i = 0; i < open.size(); ++i)
+        {
+            if (open[i]) px[i * 4 + 3] = 0;
+        }
+        Texture2D tex = LoadTextureFromImage(img);
+        UnloadImage(img);
+        if (tex.id != 0) SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+        return tex;
+    }
+
+    // ----------------------------------------------------------------------------
+    // Replacement HUD art from the "full menus" package: the weapon-state
+    // spritesheet, the three pause-button state variants and the SPACEWAR
+    // logo — the actual supplied PNGs, canvas-keyed on load.
+    // ----------------------------------------------------------------------------
+    struct HudMenuArtAssets
+    {
+        Texture2D weapSheet;  // new weap sheet.png (1342x222)
+        Texture2D pauseBtn;   // pause botton new.png (567x145)
+        Texture2D logo;       // ui logo new.png (333x107)
+
+        HudMenuArtAssets()
+        {
+            constexpr const char* DIR =
+                "assets/ui/main menu/full menus/full menus/";
+            weapSheet = LoadKeyedUiTexture((std::string(DIR) +
+                "new weap sheet.png").c_str());
+            pauseBtn  = LoadKeyedUiTexture((std::string(DIR) +
+                "pause botton new.png").c_str());
+            logo      = LoadKeyedUiTexture((std::string(DIR) +
+                "ui logo new.png").c_str());
+        }
+        ~HudMenuArtAssets()
+        {
+            if (weapSheet.id != 0) UnloadTexture(weapSheet);
+            if (pauseBtn.id != 0)  UnloadTexture(pauseBtn);
+            if (logo.id != 0)      UnloadTexture(logo);
+        }
+    };
+
+    const HudMenuArtAssets& GetHudMenuArt()
+    {
+        static HudMenuArtAssets assets;
+        return assets;
+    }
+
+    // Sprite regions inside the weapon sheet cutout. Each weapon group
+    // holds three state sprites left-to-right: large = active/selected
+    // (brightest), mid = unlocked, small/dark = locked — same state
+    // semantics as the retired "weapens icons.png" rows.
+    constexpr Rectangle WEAP_SPRITE[4][3] = {
+        // weapon 0 (AutoCannon)
+        { { 22.0f, 49.0f, 110.0f, 111.0f },
+          { 136.0f, 60.0f, 91.0f, 95.0f },
+          { 239.0f, 60.0f, 91.0f, 95.0f } },
+        // weapon 1 (BigSpaceGun)
+        { { 351.0f, 49.0f, 111.0f, 111.0f },
+          { 465.0f, 60.0f, 92.0f, 95.0f },
+          { 568.0f, 60.0f, 90.0f, 95.0f } },
+        // weapon 2 (Rocket)
+        { { 679.0f, 50.0f, 108.0f, 110.0f },
+          { 793.0f, 60.0f, 92.0f, 95.0f },
+          { 896.0f, 60.0f, 90.0f, 95.0f } },
+        // weapon 3 (Zapper)
+        { { 1009.0f, 49.0f, 108.0f, 111.0f },
+          { 1122.0f, 60.0f, 92.0f, 95.0f },
+          { 1224.0f, 60.0f, 91.0f, 95.0f } }
+    };
+
+    // Pause-button state variants inside the cutout (left-to-right:
+    // normal / hover / pressed).
+    constexpr Rectangle PAUSE_BTN_SPRITE[3] = {
+        { 26.0f, 53.0f, 66.0f, 80.0f },
+        { 97.0f, 53.0f, 79.0f, 80.0f },
+        { 180.0f, 53.0f, 62.0f, 80.0f }
+    };
+
+    // SPACEWAR logo artwork region (content rows ~24-78 of the 333x107
+    // cutout; row 0 holds stray specks outside this rect).
+    constexpr Rectangle LOGO_SPRITE = { 18.0f, 23.0f, 297.0f, 57.0f };
 
     // Final Round boss audio: layered one-shots built ONLY from samples that
     // already exist in the project (no new assets). The shared enemy shot
@@ -450,40 +590,40 @@ namespace
         BossAudioAssets()
         {
             entranceA = LoadFxSound("assets/Sound effects/enemies/black hole open.mp3");
-            if (entranceA.frameCount > 0) SetSoundVolume(entranceA, 0.70f);
+            if (entranceA.frameCount > 0) SetSfxVolume(entranceA, 0.70f);
             entranceB = LoadFxSound("assets/Sound effects/player/explosion 2.wav");
-            if (entranceB.frameCount > 0) SetSoundVolume(entranceB, 0.50f);
+            if (entranceB.frameCount > 0) SetSfxVolume(entranceB, 0.50f);
 
             whoosh = LoadFxSound("assets/Sound effects/enemies/bomb throw.wav");
-            if (whoosh.frameCount > 0) SetSoundVolume(whoosh, 0.30f);
+            if (whoosh.frameCount > 0) SetSfxVolume(whoosh, 0.30f);
 
             constexpr const char* BOMB_SND =
                 "assets/Light Bomb/Light Bomb/Sound/";
             pulseEnergy  = LoadFxSound((std::string(BOMB_SND) + "magic_spell.wav").c_str());
-            if (pulseEnergy.frameCount > 0) SetSoundVolume(pulseEnergy, 0.55f);
+            if (pulseEnergy.frameCount > 0) SetSfxVolume(pulseEnergy, 0.55f);
             pulseFire    = LoadFxSound((std::string(BOMB_SND) + "magic_chorus.wav").c_str());
-            if (pulseFire.frameCount > 0) SetSoundVolume(pulseFire, 0.45f);
+            if (pulseFire.frameCount > 0) SetSfxVolume(pulseFire, 0.45f);
             ringSparkle  = LoadFxSound((std::string(BOMB_SND) + "fairy_sound.wav").c_str());
-            if (ringSparkle.frameCount > 0) SetSoundVolume(ringSparkle, 0.40f);
+            if (ringSparkle.frameCount > 0) SetSfxVolume(ringSparkle, 0.40f);
             magicShimmer = LoadFxSound((std::string(BOMB_SND) + "magic_shimmer.wav").c_str());
-            if (magicShimmer.frameCount > 0) SetSoundVolume(magicShimmer, 0.45f);
+            if (magicShimmer.frameCount > 0) SetSfxVolume(magicShimmer, 0.45f);
             deathC       = LoadFxSound((std::string(BOMB_SND) + "supernatural_explosion.wav").c_str());
-            if (deathC.frameCount > 0) SetSoundVolume(deathC, 0.75f);
+            if (deathC.frameCount > 0) SetSfxVolume(deathC, 0.75f);
 
             shieldOn     = LoadFxSound("assets/Sound effects/player/Healing Shields activation.mp3");
-            if (shieldOn.frameCount > 0) SetSoundVolume(shieldOn, 0.65f);
+            if (shieldOn.frameCount > 0) SetSfxVolume(shieldOn, 0.65f);
             shieldOnLow  = LoadFxSound("assets/Sound effects/player/health_charge.wav");
-            if (shieldOnLow.frameCount > 0) SetSoundVolume(shieldOnLow, 0.40f);
+            if (shieldOnLow.frameCount > 0) SetSfxVolume(shieldOnLow, 0.40f);
             shieldOff    = LoadFxSound("assets/Sound effects/player/sheilds ending.wav");
-            if (shieldOff.frameCount > 0) SetSoundVolume(shieldOff, 0.75f);
+            if (shieldOff.frameCount > 0) SetSfxVolume(shieldOff, 0.75f);
             hit          = LoadFxSound("assets/Sound effects/player/player damage.wav");
-            if (hit.frameCount > 0) SetSoundVolume(hit, 0.55f);
+            if (hit.frameCount > 0) SetSfxVolume(hit, 0.55f);
             hitLow       = LoadFxSound("assets/Sound effects/player/explosion 1.wav");
-            if (hitLow.frameCount > 0) SetSoundVolume(hitLow, 0.30f);
+            if (hitLow.frameCount > 0) SetSfxVolume(hitLow, 0.30f);
             deathA       = LoadFxSound("assets/Sound effects/player/explosion 1.wav");
-            if (deathA.frameCount > 0) SetSoundVolume(deathA, 0.85f);
+            if (deathA.frameCount > 0) SetSfxVolume(deathA, 0.85f);
             deathB       = LoadFxSound("assets/Sound effects/player/explosion 2.wav");
-            if (deathB.frameCount > 0) SetSoundVolume(deathB, 0.85f);
+            if (deathB.frameCount > 0) SetSfxVolume(deathB, 0.85f);
         }
         ~BossAudioAssets()
         {
@@ -508,7 +648,7 @@ namespace
     {
         if (sfx.frameCount > 0)
         {
-            PlaySound(sfx);
+            PlaySfx(sfx);
         }
     }
 }
@@ -606,7 +746,7 @@ void Game::TriggerAsteroidExplosionSound()
     const ExplosionAssets& assets = GetExplosionAssets();
     if (assets.explosionSound.frameCount > 0)
     {
-        PlaySound(assets.explosionSound);
+        PlaySfx(assets.explosionSound);
     }
 }
 
@@ -633,7 +773,7 @@ void Game::PlayEnemyShootSound()
         return;
     }
     s_lastPlayTime = now;
-    PlaySound(audio.shoot);
+    PlaySfx(audio.shoot);
 }
 
 // ----------------------------------------------------------------------------
@@ -646,7 +786,7 @@ void Game::PlayStoneTouchSound()
     const EnemyAudioAssets& audio = GetEnemyAudioAssets();
     if (audio.stoneTouch.frameCount > 0)
     {
-        PlaySound(audio.stoneTouch);
+        PlaySfx(audio.stoneTouch);
     }
 }
 
@@ -661,7 +801,7 @@ void Game::PlayApocalypseAlarmSound()
     const EnemyAudioAssets& audio = GetEnemyAudioAssets();
     if (audio.alarm.frameCount > 0)
     {
-        PlaySound(audio.alarm);
+        PlaySfx(audio.alarm);
     }
 }
 
@@ -1299,7 +1439,7 @@ void Game::PlayLifeLostSound()
     const Sound& sfx = GetLifeLostAssets().sound;
     if (sfx.frameCount > 0)
     {
-        PlaySound(sfx);
+        PlaySfx(sfx);
     }
 }
 
@@ -1373,24 +1513,42 @@ void Game::DrawLifeHearts() const
 }
 
 // ----------------------------------------------------------------------------
+// DrawHudLogo — SPACEWAR logo artwork at the top-left, directly above the
+// hearts. Uses the full-menus logo cutout; aspect ratio is preserved
+// (never stretched). Falls back to the kit pixel-font wordmark when the
+// artwork is unavailable.
+// ----------------------------------------------------------------------------
+void Game::DrawHudLogo() const
+{
+    const HudMenuArtAssets& art = GetHudMenuArt();
+    if (art.logo.id != 0)
+    {
+        constexpr float LOGO_H = 32.0f;
+        const float w = LOGO_H * (LOGO_SPRITE.width / LOGO_SPRITE.height);
+        DrawTexturePro(art.logo, LOGO_SPRITE,
+            Rectangle{ 20.0f, 16.0f, w, LOGO_H },
+            Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+        return;
+    }
+    constexpr Color HUD_YELLOW = { 255, 215, 80, 255 };
+    DrawPixelText("SPACEWAR", 20, 20, 2, HUD_YELLOW);
+}
+
+// ----------------------------------------------------------------------------
 // DrawPauseIcon — clickable pause button, extreme top-right corner.
-// Kit slot sprite as the button face + two yellow pause bars (the kit's
-// flat bar_fill stretched tall reads as a solid glyph). Hover shows the
-// kit focus frame. The click itself is handled in Game::Update.
+// Full-menus button sprite with baked normal/hover/pressed variants.
+// The click itself is handled in Game::Update.
 // ----------------------------------------------------------------------------
 void Game::DrawPauseIcon() const
 {
-    constexpr Color KYELLOW = { 255, 215, 80, 255 };
     const int size = PAUSE_ICON_SIZE;
     const int x = GetScreenWidth() - PAUSE_ICON_MARGIN - size;
     const int y = PAUSE_ICON_MARGIN;
-    const UiKit& kit = GetUiKit();
 
     // Press feedback: Game::Update stamps m_menuPressTime on every icon
-    // click. The whole button dips ~2px and the pause glyph squashes a
-    // couple of pixels, easing back over PRESS_SECONDS — the same press
-    // feel as the weapon slots. Purely visual: the hit-test rect below
-    // stays fixed, so clicks during the animation still land correctly.
+    // click. The whole button dips ~2px, easing back over
+    // PRESS_SECONDS. Purely visual: the hit-test rect below stays
+    // fixed, so clicks during the animation still land correctly.
     constexpr double PRESS_SECONDS = 0.16;
     const double sincePress = GetTime() - m_menuPressTime;
     const bool pressed =
@@ -1398,49 +1556,36 @@ void Game::DrawPauseIcon() const
     const float pressK = pressed
         ? static_cast<float>(1.0 - sincePress / PRESS_SECONDS) : 0.0f;
     const int pressDrop = static_cast<int>(pressK * 2.0f);
-    const int barSquash = static_cast<int>(pressK * 2.0f);
     const int sy = y + pressDrop;
-    const int barH = 16 - barSquash;
-    const int barY = sy + 6 + (16 - barH) / 2;
 
-    DrawUiSprite(kit.slot, static_cast<float>(x), static_cast<float>(sy),
-                 static_cast<float>(size), static_cast<float>(size), WHITE);
+    // Availability dim: where CanOpenPauseMenu() is false (cinematics,
+    // wave intros/prep, warp, Game Over, post-Victory freeze) the icon
+    // renders faded and inert — Game::Update ignores its clicks there.
+    const bool available = CanOpenPauseMenu();
+    const Color faceTint = available ? WHITE
+        : Color{ 255, 255, 255, 110 };
 
-    const bool hover = CheckCollisionPointRec(
+    const bool hover = available && CheckCollisionPointRec(
         GetMousePosition(),
         Rectangle{ static_cast<float>(x), static_cast<float>(sy),
                    static_cast<float>(size), static_cast<float>(size) });
-    if (hover)
-    {
-        DrawUiFocusFrame(static_cast<float>(x - 2),
-                         static_cast<float>(sy - 2),
-                         static_cast<float>(size + 4),
-                         static_cast<float>(size + 4));
-    }
 
-    // Two vertical pause bars — solid HUD-yellow rectangles (the kit's
-    // fills are horizontal strips that can't stretch into glyphs).
-    DrawRectangle(x + 8, barY, 3, barH, KYELLOW);
-    DrawRectangle(x + 17, barY, 3, barH, KYELLOW);
+    // Button face: the full-menus pause button carries its own state
+    // variants (normal / hover / pressed) and a baked pause glyph.
+    // Aspect is preserved inside the same 28px hit area; if the
+    // artwork is unavailable nothing is drawn (clicks still work).
+    const HudMenuArtAssets& art = GetHudMenuArt();
+    if (art.pauseBtn.id == 0) return;
+
+    const int variant = pressed ? 2 : (hover ? 1 : 0);
+    const Rectangle src = PAUSE_BTN_SPRITE[variant];
+    const float dw = size * (src.width / src.height);
+    DrawTexturePro(art.pauseBtn, src,
+        Rectangle{ x + (size - dw) * 0.5f, static_cast<float>(sy),
+                   dw, static_cast<float>(size) },
+        Vector2{ 0.0f, 0.0f }, 0.0f, faceTint);
 }
 
-// ----------------------------------------------------------------------------
-// DrawPausedOverlay — minimal pause readout while m_paused. Centred
-// pixel-font text only; no menu options exist yet.
-// ----------------------------------------------------------------------------
-void Game::DrawPausedOverlay() const
-{
-    constexpr Color KYELLOW = { 255, 215, 80, 255 };
-    const char* title = "PAUSED";
-    DrawPixelText(title,
-                  (m_screenWidth - PixelTextWidth(title, 3)) / 2,
-                  m_screenHeight / 2 - 30, 3, KYELLOW);
-    const char* hint = "ESC OR MENU ICON TO RESUME";
-    DrawPixelText(hint,
-                  (m_screenWidth - PixelTextWidth(hint, 1)) / 2,
-                  m_screenHeight / 2 + 8, 1,
-                  Color{ 255, 215, 80, 160 });
-}
 
 // ----------------------------------------------------------------------------
 // DrawEnergyWaveHud — segmented charge indicator, bottom-left corner.
@@ -1633,21 +1778,17 @@ void Game::DrawAlarmIcon() const
 
 // ----------------------------------------------------------------------------
 // DrawWeaponColumn — vertical weapon selector under the hearts (left
-// side). Four kit slot.png sockets, one per weapon; each shows the
-// "weapens icons" sheet cell for its real state: bright = selected,
-// muted = unlocked, dark+lock = locked. Unlock rules mirror the
-// selection gates exactly (AutoCannon always, BigSpaceGun after Wave 1,
-// Rocket on the Weapon5 reward, Zapper during the Final Round).
+// side). Four slots from the full-menus weapon spritesheet, one per
+// weapon; each sprite IS the complete button for its state: large
+// bright = active, mid = unlocked, dark = locked. Unlock rules mirror
+// the selection gates exactly (AutoCannon always, BigSpaceGun after
+// Wave 1, Rocket on the Weapon5 reward, Zapper during the Final
+// Round).
 // ----------------------------------------------------------------------------
 void Game::DrawWeaponColumn() const
 {
-    const UiKit& kit = GetUiKit();
-    if (kit.weaponSheet.id == 0 || kit.slot.id == 0) return;
-
-    // Sheet layout: 4 weapon columns x 3 state rows (0=active bright,
-    // 1=unlocked muted, 2=locked dark) on a 1536x1024 sheet.
-    constexpr float CELL_W = 1536.0f / 4.0f;   // 384
-    constexpr float CELL_H = 1024.0f / 3.0f;   // ~341.33
+    const HudMenuArtAssets& art = GetHudMenuArt();
+    if (art.weapSheet.id == 0) return;
 
     const bool unlocked[4] = {
         true,                            // AutoCannon — always available
@@ -1656,7 +1797,6 @@ void Game::DrawWeaponColumn() const
         m_player.m_weapon6Allowed        // Zapper — Final Round only
     };
 
-    constexpr int ICON = 30;
     const int x = WEAPON_SLOT_X;
     const int y0 = WEAPON_SLOT_Y0;
 
@@ -1686,12 +1826,6 @@ void Game::DrawWeaponColumn() const
             : 0;
         const int sy2 = sy + pressDrop;
 
-        DrawUiSprite(kit.slot, static_cast<float>(sx),
-                     static_cast<float>(sy2),
-                     static_cast<float>(WEAPON_SLOT_SIZE),
-                     static_cast<float>(WEAPON_SLOT_SIZE),
-                     WHITE);
-
         const Player::WeaponType wt =
             static_cast<Player::WeaponType>(i);
         int stateRow;
@@ -1699,14 +1833,11 @@ void Game::DrawWeaponColumn() const
         else if (unlocked[i])             stateRow = 1; // unlocked
         else                              stateRow = 2; // locked
 
-        const Rectangle src{
-            static_cast<float>(i) * CELL_W,
-            static_cast<float>(stateRow) * CELL_H,
-            CELL_W, CELL_H };
+        const Rectangle src = WEAP_SPRITE[i][stateRow];
         const Rectangle dst{
-            static_cast<float>(sx + (WEAPON_SLOT_SIZE - ICON) / 2),
-            static_cast<float>(sy2 + (WEAPON_SLOT_SIZE - ICON) / 2),
-            static_cast<float>(ICON), static_cast<float>(ICON) };
+            static_cast<float>(sx), static_cast<float>(sy2),
+            static_cast<float>(WEAPON_SLOT_SIZE),
+            static_cast<float>(WEAPON_SLOT_SIZE) };
 
         // Pink neon edge glow: locked weapons get none, unlocked-but-
         // inactive a faint hint (cross only), the active weapon a
@@ -1726,12 +1857,12 @@ void Game::DrawWeaponColumn() const
                 Rectangle gd = dst;
                 gd.x += static_cast<float>(NB_DX[d]);
                 gd.y += static_cast<float>(NB_DY[d]);
-                DrawTexturePro(kit.weaponSheet, src, gd,
+                DrawTexturePro(art.weapSheet, src, gd,
                                Vector2{ 0.0f, 0.0f }, 0.0f, glow);
             }
         }
 
-        DrawTexturePro(kit.weaponSheet, src, dst,
+        DrawTexturePro(art.weapSheet, src, dst,
                        Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
     }
 }

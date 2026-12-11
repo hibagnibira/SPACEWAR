@@ -8,6 +8,7 @@
 
 #include "Bomb.h"
 #include "Player.h"
+#include "GameSettings.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -72,12 +73,12 @@ namespace
             fairySfx     = LoadBombSound((std::string(SND_DIR) + "fairy_sound.wav").c_str());
             explosionSfx = LoadBombSound((std::string(SND_DIR) + "supernatural_explosion.wav").c_str());
 
-            if (throwSfx.frameCount     > 0) SetSoundVolume(throwSfx,     0.70f);
-            if (spellSfx.frameCount     > 0) SetSoundVolume(spellSfx,     0.60f);
-            if (shimmerSfx.frameCount   > 0) SetSoundVolume(shimmerSfx,   0.55f);
-            if (chorusSfx.frameCount    > 0) SetSoundVolume(chorusSfx,    0.60f);
-            if (fairySfx.frameCount     > 0) SetSoundVolume(fairySfx,     0.55f);
-            if (explosionSfx.frameCount > 0) SetSoundVolume(explosionSfx, 0.80f);
+            if (throwSfx.frameCount     > 0) SetSfxVolume(throwSfx,     0.70f);
+            if (spellSfx.frameCount     > 0) SetSfxVolume(spellSfx,     0.60f);
+            if (shimmerSfx.frameCount   > 0) SetSfxVolume(shimmerSfx,   0.55f);
+            if (chorusSfx.frameCount    > 0) SetSfxVolume(chorusSfx,    0.60f);
+            if (fairySfx.frameCount     > 0) SetSfxVolume(fairySfx,     0.55f);
+            if (explosionSfx.frameCount > 0) SetSfxVolume(explosionSfx, 0.80f);
         }
         ~BombAssets()
         {
@@ -103,7 +104,7 @@ namespace
     {
         if (sfx.frameCount > 0)
         {
-            PlaySound(sfx);
+            PlaySfx(sfx);
         }
     }
 

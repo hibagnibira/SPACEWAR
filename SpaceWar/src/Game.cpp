@@ -9,6 +9,7 @@
 #include "UiKit.h"
 #include <cmath>
 #include <algorithm>
+#include <cstdlib>
 
 // ----------------------------------------------------------------------------
 // Playable World — INFINITE. m_worldWidth/Height now describe only the
@@ -446,6 +447,7 @@ Game::Game(int screenWidth, int screenHeight)
     , m_screenHeight(screenHeight)
     , m_worldWidth(WORLD_WIDTH)
     , m_worldHeight(WORLD_HEIGHT)
+    , m_mainMenuOpen(true)
     , m_player({ WORLD_WIDTH * 0.5f, WORLD_HEIGHT * 0.5f }, WORLD_WIDTH, WORLD_HEIGHT, &m_unlocks) // Spawn at center of arena
     , m_camera{ 0 }
     , m_cameraPulseTimer(0.0f)
@@ -660,8 +662,10 @@ void Game::Init()
         SpawnAsteroid();
     }
 
-    // The custom crosshair replaces the OS cursor for aiming clarity.
-    DisableCursor();
+    // The Main Menu needs a visible OS cursor for mouse navigation.
+    // Gameplay hides it again for the custom reticle — StartNewGame()
+    // calls DisableCursor() at the moment the run begins.
+    EnableCursor();
 }
 
 Game::~Game()
@@ -709,9 +713,41 @@ void Game::Update(float dt)
 {
     if (dt <= 0.0f) return;
 
+    // Main Menu: while open it owns ALL input and every gameplay update
+    // below is suspended — the world, score, timer, and timers simply
+    // hold their last state. The menu reports a single Action; Game maps
+    // it onto the real transition (fresh run / quit) and then closes.
+    if (m_mainMenuOpen)
+    {
+        const MainMenu::Action action = m_mainMenu.Update(dt);
+        if (action == MainMenu::Action::StartGame)
+        {
+            StartNewGame();
+            m_mainMenuOpen = false;
+        }
+        else if (action == MainMenu::Action::QuitGame)
+        {
+            QuitGame();
+        }
+        return;
+    }
+
+    // ESC quits the application immediately during gameplay — it must
+    // NOT pause, resume, or open any menu (temporary behavior). This
+    // check runs before the dev menu and pause gates so it wins over
+    // both, including while the game is icon-paused — EXCEPT while the
+    // Pause Menu's OPTIONS panel is open: there ESC belongs to the
+    // panel, which closes itself and returns to the pause menu.
+    if (IsKeyPressed(KEY_ESCAPE) &&
+        !(m_paused && m_pauseMenu.HandlesEscapeKey()))
+    {
+        QuitGame();
+    }
+
     // Developer testing menu (F10): while open it owns ALL input and
-    // every gameplay update below is suspended — a full pause. F10 or
-    // ESC closes; closing without a selection resumes untouched.
+    // every gameplay update below is suspended — a full pause. F10
+    // closes (ESC quits the app instead — handled above); closing
+    // without a selection resumes untouched.
     if (IsKeyPressed(KEY_F10))
     {
         m_devMenuOpen = !m_devMenuOpen;
@@ -723,35 +759,48 @@ void Game::Update(float dt)
         return;
     }
 
-    // Pause icon (top-right corner): a left-click inside its rect
-    // toggles the pause. While paused every gameplay update below is
-    // suspended — same full-freeze pattern as the dev menu — and a
-    // second icon click or ESC resumes. Clicks on the icon are also
-    // ignored by the player's shooting toggle (see Player.cpp).
-    const bool iconClicked =
+    // Pause icon (top-right corner): a left-click inside its rect opens
+    // the Pause Menu — but only where CanOpenPauseMenu() allows (never
+    // during cinematics, wave announcements/prep, the galaxy warp,
+    // Game Over, or the post-Victory freeze). While the menu is open it
+    // owns ALL input and every gameplay update below is suspended —
+    // the same full-freeze pattern as the dev menu — and only its own
+    // RESUME / confirmed MAIN MENU actions close it (ESC quits the app
+    // instead, handled above). Clicks on the icon are also ignored by
+    // the player's shooting toggle (see Player.cpp).
+    const bool iconClicked = !m_paused &&
         IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-        PointInPauseIcon(GetMousePosition());
+        PointInPauseIcon(GetMousePosition()) &&
+        CanOpenPauseMenu();
     if (iconClicked)
     {
-        // Button feedback: press animation stamp + UI click sound, once
-        // per click — covers both pausing and resuming via the icon.
+        // Button feedback: press animation stamp + UI click sound.
         m_menuPressTime = GetTime();
         PlayUiClick();
     }
     if (m_paused)
     {
-        if (iconClicked || IsKeyPressed(KEY_ESCAPE))
+        const PauseMenu::Action action = m_pauseMenu.Update(dt);
+        if (action == PauseMenu::Action::Resume)
         {
             m_paused = false;
+            // Hand control back to gameplay: hide the OS cursor for the
+            // reticle again (mirrors StartNewGame).
+            DisableCursor();
         }
-        else
+        else if (action == PauseMenu::Action::QuitToMenu)
         {
-            return;
+            ReturnToMainMenu();
         }
+        return;
     }
-    else if (iconClicked)
+    if (iconClicked)
     {
         m_paused = true;
+        m_pauseMenu.Open();
+        // The pause menu and its Options sub-panel need a real OS cursor
+        // for mouse navigation — gameplay hid it for the reticle.
+        EnableCursor();
         return;
     }
 
@@ -2214,6 +2263,15 @@ void Game::Draw()
 {
     BeginDrawing();
 
+    // Main Menu is a real state: draw ONLY the menu and skip the entire
+    // gameplay scene/HUD pipeline so nothing behind it can show through.
+    if (m_mainMenuOpen)
+    {
+        m_mainMenu.Draw();
+        EndDrawing();
+        return;
+    }
+
     // Permanent scene post-process: the ENTIRE gameplay scene — gradient
     // backdrop included — always renders into an offscreen texture that
     // is then blitted through the scene shader. The shader applies the
@@ -2604,9 +2662,8 @@ void Game::Draw()
     // --------------------------------------------------------------------
     // 2. Screen Space (HUD / UI Outside Camera Mode)
     // --------------------------------------------------------------------
-    // Title logo: kit pixel font, HUD yellow.
-    constexpr Color HUD_YELLOW = { 255, 215, 80, 255 };
-    DrawPixelText("SPACEWAR", 20, 20, 2, HUD_YELLOW);
+    // Title logo: full-menus artwork (kit pixel-font fallback inside).
+    DrawHudLogo();
 
     // Wave introduction: centered "WAVE n" — Wave 1 shows it during its
     // announcement stage, Wave 2 during its preparation hold. Each intro
@@ -2733,12 +2790,6 @@ void Game::Draw()
         m_boss.DrawHealthBar(m_screenWidth);
     }
 
-    // Pause overlay — drawn above the HUD while m_paused.
-    if (m_paused)
-    {
-        DrawPausedOverlay();
-    }
-
     // Auto-respawn countdown: simple placeholder 3-2-1 during the
     // final RESPAWN_COUNTDOWN_SECONDS of the 5s death delay.
     DrawRespawnCountdown();
@@ -2755,7 +2806,9 @@ void Game::Draw()
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
-    if (!m_player.m_isDead)
+    // Suppressed while paused — the Pause Menu shows the real OS cursor
+    // instead, and two pointers would fight for attention.
+    if (!m_player.m_isDead && !m_paused)
     {
         DrawReticle();
     }
@@ -2787,6 +2840,13 @@ void Game::Draw()
     if (m_devMenuOpen)
     {
         DrawDevMenu();
+    }
+
+    // Pause Menu overlay — topmost element while m_paused: dimmed frozen
+    // scene + centred RESUME/OPTIONS/MAIN MENU (own panels on top).
+    if (m_paused)
+    {
+        m_pauseMenu.Draw();
     }
 
     EndDrawing();
@@ -7660,6 +7720,92 @@ void Game::PerformRespawn()
         m_player.Respawn(m_camera);
     }
     m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+}
+
+// ----------------------------------------------------------------------------
+// CanOpenPauseMenu — pause availability gate. The Pause Menu may only open
+// while real gameplay is live: never during the Wave-1 announcement or
+// any wave's prep/intro hold, the Final Round intro/death cinematics,
+// the galaxy warp transport, Game Over, or the permanent post-Victory
+// freeze. Everything else — normal waves, mini-wave combat, boss
+// Active combat, respawn waits, critical-health suppression — may pause.
+// ----------------------------------------------------------------------------
+bool Game::CanOpenPauseMenu() const
+{
+    if (m_gameOver)
+    {
+        return false;
+    }
+    if (m_wave5Stage == Wave5Stage::Complete &&
+        m_finalRoundStage == FinalRoundStage::Complete)
+    {
+        return false; // permanent end-of-run freeze
+    }
+    if (m_wave1Stage == WaveStage::Announcement ||
+        m_wave2Stage == Wave2Stage::Prep ||
+        m_wave3Stage == Wave3Stage::Prep ||
+        m_wave4Stage == Wave4Stage::Prep ||
+        m_wave5Stage == Wave5Stage::Prep)
+    {
+        return false; // wave intro / transition holds
+    }
+    if (m_finalRoundStage == FinalRoundStage::Intro ||
+        m_finalRoundStage == FinalRoundStage::Defeat)
+    {
+        return false; // boss entrance / death cinematics
+    }
+    if (m_transportTimer > 0.0f)
+    {
+        return false; // galaxy warp transition
+    }
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// ReturnToMainMenu — Pause Menu MAIN MENU -> YES. Discards the current
+// run and re-opens the Main Menu through the exact same path as at
+// startup: m_mainMenuOpen suspends all gameplay updates/drawing, and
+// the next START resets every run-scoped value via StartNewGame. The
+// stale run state is never simulated behind the menu, persistent
+// records (highscore.txt) are untouched, and the OS cursor returns for
+// menu navigation (StartNewGame hides it again for the reticle).
+// ----------------------------------------------------------------------------
+void Game::ReturnToMainMenu()
+{
+    m_paused = false;
+    m_devMenuOpen = false;
+    m_mainMenuOpen = true;
+    EnableCursor();
+}
+
+// ----------------------------------------------------------------------------
+// StartNewGame — Main Menu START. Resets every run-scoped value through the
+// same path the Testing Menu's Wave-1 jump uses (freshRun=true, no testing
+// grants): lives restored, Game Over cleared, score + run timer zeroed,
+// dead player revived, and Wave 1 re-enters via its normal announcement.
+// Persistent records (highscore.txt) are untouched. Pause/dev-menu flags
+// are cleared defensively — neither can be open while the menu owns input.
+// ----------------------------------------------------------------------------
+void Game::StartNewGame()
+{
+    m_paused = false;
+    m_devMenuOpen = false;
+    m_devMenuSelection = 0;
+    // Hand control back to gameplay: hide the OS cursor for the reticle.
+    DisableCursor();
+    DevJumpToWave(1, false, true);
+}
+
+// ----------------------------------------------------------------------------
+// QuitGame — Main Menu QUIT. The window/audio are closed before exit so the
+// process terminates cleanly; Game's destructor is not required to run for
+// a quit action.
+// ----------------------------------------------------------------------------
+void Game::QuitGame()
+{
+    CloseWindow();
+    CloseAudioDevice();
+    std::exit(EXIT_SUCCESS);
 }
 
 void Game::DrawDevMenu() const

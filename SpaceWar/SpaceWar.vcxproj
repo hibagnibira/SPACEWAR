@@ -110,6 +110,11 @@
     <ClCompile Include="src\SpaceBackground.cpp" />
     <ClCompile Include="src\UnlockProgress.cpp" />
     <ClCompile Include="src\HighScore.cpp" />
+    <ClCompile Include="src\MainMenu.cpp" />
+    <ClCompile Include="src\OptionsPanel.cpp" />
+    <ClCompile Include="src\ScorePanel.cpp" />
+    <ClCompile Include="src\PauseMenu.cpp" />
+    <ClCompile Include="src\GameSettings.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Game.h" />
@@ -135,6 +140,11 @@
     <ClInclude Include="src\UnlockProgress.h" />
     <ClInclude Include="src\HighScore.h" />
     <ClInclude Include="src\UiKit.h" />
+    <ClInclude Include="src\MainMenu.h" />
+    <ClInclude Include="src\OptionsPanel.h" />
+    <ClInclude Include="src\ScorePanel.h" />
+    <ClInclude Include="src\PauseMenu.h" />
+    <ClInclude Include="src\GameSettings.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

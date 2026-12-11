@@ -2,6 +2,7 @@
 // UiKit.cpp — Starship Hull UI pack adapter (see UiKit.h)
 // ----------------------------------------------------------------------------
 #include "UiKit.h"
+#include "GameSettings.h"
 
 #include <cstdio>
 #include <cstring>
@@ -105,14 +106,16 @@ UiKit::UiKit()
     iconVoltage  = LoadUiTexture(std::string(NEON_DIR) + "voltage-64.png");
     iconChip     = LoadUiTexture(std::string(NEON_DIR) + "chip-128.png");
     iconCell     = LoadUiTexture(std::string(NEON_DIR) + "cell-64.png");
-    weaponSheet  = LoadUiTexture(std::string(NEON_DIR) + "weapens icons.png");
+    buttonNormal   = LoadUiTexture(std::string(KIT_DIR) + "button_normal.png");
+    buttonHover    = LoadUiTexture(std::string(KIT_DIR) + "button_hover.png");
+    buttonPressed  = LoadUiTexture(std::string(KIT_DIR) + "button_pressed.png");
     fontPage     = LoadUiTexture(std::string(KIT_DIR) + "font.png");
 
     // Gentle 53ms tap for HUD button clicks; kept below weapon-fire
     // levels so it never masks gameplay audio.
     uiClick = LoadSound(ResolveAssetPath(
         std::string(UI_SFX_DIR) + "click-soft.wav").c_str());
-    if (uiClick.frameCount > 0) SetSoundVolume(uiClick, 0.8f);
+    if (uiClick.frameCount > 0) SetSfxVolume(uiClick, 0.8f);
 
     // Parse the AngelCode BMFont metrics file (one "char id=..." line per
     // glyph). Only metrics are needed — glyphs are drawn straight from
@@ -156,7 +159,9 @@ UiKit::~UiKit()
     UnloadIfLoaded(iconVoltage);
     UnloadIfLoaded(iconChip);
     UnloadIfLoaded(iconCell);
-    UnloadIfLoaded(weaponSheet);
+    UnloadIfLoaded(buttonNormal);
+    UnloadIfLoaded(buttonHover);
+    UnloadIfLoaded(buttonPressed);
     UnloadIfLoaded(fontPage);
     if (uiClick.frameCount > 0) UnloadSound(uiClick);
 }
@@ -204,6 +209,12 @@ void DrawUiFocusFrame(float x, float y, float w, float h)
     DrawNineSlice(GetUiKit().focusFrame, x, y, w, h, 3, 3, 3, 3);
 }
 
+void DrawUiNineSlice(const Texture2D& tex, float x, float y, float w,
+                     float h, int mL, int mT, int mR, int mB)
+{
+    DrawNineSlice(tex, x, y, w, h, mL, mT, mR, mB);
+}
+
 void DrawUiSprite(const Texture2D& tex, float x, float y, float w, float h,
                   Color tint)
 {
@@ -219,7 +230,7 @@ void PlayUiClick()
     const Sound& s = GetUiKit().uiClick;
     if (s.frameCount > 0)
     {
-        PlaySound(s);
+        PlaySfx(s);
     }
 }
 

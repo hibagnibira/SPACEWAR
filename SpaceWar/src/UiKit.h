@@ -28,7 +28,9 @@ struct UiKit
     Texture2D iconVoltage;  // voltage-64 — Energy Wave active
     Texture2D iconChip;     // chip-128 — Damage Booster active
     Texture2D iconCell;     // cell-64 — Time Slow active
-    Texture2D weaponSheet;  // "weapens icons.png" — 4 cols x 3 state rows
+    Texture2D buttonNormal;   // 20x22 beveled button face (blank)
+    Texture2D buttonHover;    // hover/selected variant
+    Texture2D buttonPressed;  // pressed variant
 
     // UI click sound (UI_Menu_Free_SFX "click-soft.wav") — shared by the
     // pause/menu button and weapon selection so every HUD click sounds
@@ -60,6 +62,9 @@ void DrawUiBar(float x, float y, float w, float h, float frac,
                const Texture2D& fillTex, Color tint);
 // Kit selection frame (focus_frame.png, 3px nine-slice margins).
 void DrawUiFocusFrame(float x, float y, float w, float h);
+// Generic nine-slice draw for any kit texture (margins in source px).
+void DrawUiNineSlice(const Texture2D& tex, float x, float y, float w,
+                     float h, int mL, int mT, int mR, int mB);
 // Plain stretched draw of any kit texture (slots, icons, separators).
 void DrawUiSprite(const Texture2D& tex, float x, float y, float w, float h,
                   Color tint);
@@ -72,7 +77,7 @@ void PlayUiClick();
 // Pause-menu icon: compact square at the extreme top-right corner.
 // The rect is shared by Game (draw + click hit-test) and Player
 // (click suppression so the icon never toggles shooting).
-constexpr int PAUSE_ICON_SIZE   = 28;
+constexpr int PAUSE_ICON_SIZE   = 40;
 constexpr int PAUSE_ICON_MARGIN = 12;
 inline bool PointInPauseIcon(Vector2 p)
 {
@@ -86,7 +91,7 @@ inline bool PointInPauseIcon(Vector2 p)
 // Weapon selector column: four slot.png sockets under the hearts on
 // the left edge. Shared by GameFX (draw), Game (click hit-test) and
 // Player (click suppression so slot clicks never toggle shooting).
-constexpr int WEAPON_SLOT_SIZE  = 40;
+constexpr int WEAPON_SLOT_SIZE  = 56;
 constexpr int WEAPON_SLOT_GAP   = 8;
 constexpr int WEAPON_SLOT_X     = 20;
 constexpr int WEAPON_SLOT_Y0    = 104;
