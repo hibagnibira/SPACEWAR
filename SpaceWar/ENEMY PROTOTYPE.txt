@@ -1,0 +1,585 @@
+================================================================================
+SPACEWAR — ENEMY PROTOTYPE
+================================================================================
+Final implementation reference. This document describes the enemy systems as
+they exist in the completed game, verified against the current source:
+
+    src/Enemy.h/.cpp            Type 1 hostile ship (3 forms)
+    src/EnemyInterceptor.h/.cpp Type 2 hostile ship (3 forms)
+    src/EnemyBomber.h/.cpp      Type 3 bomber (bomb-laying wanderer)
+    src/Boss.h/.cpp             Final Round boss (Dreadnought)
+    src/EnemyProjectile.h/.cpp  shared enemy projectile pool entity
+    src/Bomb.h/.cpp             two-stage bomb ordnance
+    src/Asteroid.h/.cpp         environmental rocks (enemy interactions)
+    src/FollowSteering.h        shared follow-behind movement component
+    src/EnemyShipVisual.h       shared hull/engine/pod sprite component
+    src/Game.cpp/.h             spawning, waves, collisions, FX, scoring
+
+The earlier prototype text was empty in the repository; this document is
+written fresh from the implementation. Class, member, and constant names
+below are the actual identifiers in the code.
+
+--------------------------------------------------------------------------------
+1. OVERVIEW AND ARCHITECTURE
+--------------------------------------------------------------------------------
+
+There are four hostile entity classes plus one shared projectile class:
+
+    Enemy            Type 1 — fast shooter, 3 visual/behavior forms
+    EnemyInterceptor Type 2 — faster shooter, 3 visual/behavior forms
+    EnemyBomber      Type 3 — slow wanderer that drops area bombs
+    Boss             Final Round super-boss (never part of normal waves)
+    EnemyProjectile  the ONLY projectile class enemy ordnance uses
+    Bomb             Type 3's two-stage attack entity (not a projectile)
+
+All four ship classes share the same architectural contract:
+
+- `position` / `radius` are public entity state; everything else is private.
+- `Game` is the only `friend` — it reads position/state directly and calls
+  behavior methods. No getters/setters anywhere.
+- Detection is identical: an enemy WANDERS until it first enters the
+  camera's visible world area, latches `m_isChasing` permanently (reset
+  when the player dies), and from then on pursues/fights.
+- Health/damage: `TakeDamage(amount)` decrements `m_health`; at <= 0 the
+  ship is destroyed. `Destroy()` marks environmental death WITHOUT touching
+  `m_health`, so accumulated player damage survives respawns.
+- `NotifyHit()` arms a 0.15 s white sprite flash
+  (`ENEMY_HIT_FLASH_DURATION`, `ENEMY_HIT_FLASH_TINT`); `UseWhiteHitFlash()`
+  selects the white tint for roster enemies.
+- `m_shotRequested` is a one-frame flag: the enemy's `Update` decides WHEN
+  to shoot and computes `m_shotAimPoint`; Game polls the flag and spawns
+  the actual `EnemyProjectile`. Enemies never own projectiles.
+- `Touches(pos, radius)` is the circle contact test used by Game for all
+  collision resolution.
+- `Draw()` renders via `EnemyShipVisual` (hull + engine strip + optional
+  animated pods) with additive white-flash pass on hits, or a colored
+  fallback primitive when textures are missing.
+
+Shared components:
+
+- `EnemyShipVisual` — owns hull + engine (+ optional pod) textures, plays
+  the engine strip, exposes `Load`, `Draw(pos, angle, size, tint)`,
+  `SetPodExtension`, `IsReady`, and the free helper
+  `EnemyHitFlashTint(flashFrac, tint)`.
+- `FollowSteering` — the shared "follow behind the player" movement state
+  machine used by ALL Type 1 and Type 2 chasers (see §3).
+
+--------------------------------------------------------------------------------
+2. ENEMYPROJECTILE — THE SHARED ORDNANCE
+--------------------------------------------------------------------------------
+
+`EnemyProjectile` (src/EnemyProjectile.h/.cpp):
+
+- Fixed trajectory — no homing, no tracking. `velocity` is set at spawn
+  and never changes; `speed` is cached at construction.
+- Radius 4.5 px (`ENEMY_PROJ_RADIUS`); expires after 2.5 s
+  (`ENEMY_PROJ_LIFETIME`) or 1600 px of travel
+  (`ENEMY_PROJ_MAX_DISTANCE`), whichever first. `Update` also expires at
+  world bounds.
+- Visual: animated sprite strip during flight (`ENEMY_PROJ_SPRITE_SIZE` =
+  30 px longest side), colored circle fallback.
+- Damage is carried per-shot (`m_damage`); Game passes each form's tuned
+  value at spawn.
+- `ApplyToPlayer(Player&, PlayerShieldKind* blockedBy)`: routes damage
+  through `Player::TakeDamage` (respecting invulnerability/death/shields);
+  when a shield absorbs the shot, `blockedBy` reports WHICH shield layer
+  (Stone > Directional > Boost priority via
+  `Player::IdentifyBlockingShield`) so Game can place the tinted impact
+  FX.
+- `ContactPointOnShip(shipCenter, shipRadius)` returns the surface point
+  for shield-impact flashes.
+- `m_bossShot` flag: boss volleys spawn with `bossShot = true` so player
+  impacts trigger the Spark FX + camera shake instead of the standard
+  enemy impact.
+- Pending follow-up shots (`Game::PendingEnemyShot`, `UpdatePendingShots`)
+  queue identical delayed projectiles — used for the Torpedo Ship's
+  two-shot pair (0.18 s stagger) and Type 2 burst volleys (0.12 s stagger).
+
+--------------------------------------------------------------------------------
+3. TYPE 1 — Enemy (src/Enemy.h/.cpp)
+--------------------------------------------------------------------------------
+
+The baseline hostile: a fighter that follows the player and fires plasma
+orbs. `ENEMY_MAX_HEALTH` = 5, `radius` = 20, `ENEMY_DRAW_SIZE` = 72.
+
+Forms (constructor `variant`, indexed into `ENEMY_SKINS`):
+
+    variant 0  Fighter      hull "Fighter Base", engine strip
+    variant 1  Frigate      hull "Frigate Base"
+    variant 2  Torpedo Ship hull "Torpedo Ship Base" + 6 animated torpedo pods
+
+IMPORTANT — unified movement: despite the `EnemyFormTuning` table carrying
+`moveMode`/`orbitRadius`/`orbitSpeedRadS`/`maxSpeed` fields, ONLY
+`fireInterval` is read by the code. All three forms share ONE movement:
+`FollowSteering` pursuit. Per-form identity lives in fire cadence,
+projectile stats, pod animation, and visuals.
+
+Per-form fire cadence (ENEMY_FORM_TUNING):
+    Fighter      0.8 s   (ENEMY_FIRE_INTERVAL)
+    Frigate      0.9 s
+    Torpedo Ship 1.5 s
+
+Movement while chasing (`m_isChasing`): `m_follow.Steer(...)` produces the
+velocity toward an anchor that trails the player's motion
+(`FOLLOW_DISTANCE` = 150 px behind, `FOLLOW_LANE_SEPARATION` = 60 px
+lateral slot per `m_followLane`, `FOLLOW_ARRIVE_DIST` = 20 px dead zone,
+`FOLLOW_SLOWDOWN_DIST` = 140 px ramp, `FOLLOW_ACCEL` = 700 /
+`FOLLOW_DECEL` = 900 px/s², `FOLLOW_SPEED_HEADROOM` = 1.3x,
+`FOLLOW_SPEED_CEILING` = 650 px/s, `FOLLOW_WAVE_SPEED_CAP` = 260 px/s for
+wave-level-1 enemies). Base speed 200 px/s, 280 px/s while the player is
+accelerating (`ENEMY_SPEED_NORMAL`/`ENEMY_SPEED_PLAYER_ACCEL`).
+
+While wandering (not yet detected, or player dead): random-destination
+steering inside world bounds (or the camera view while the player is dead),
+with inward boundary bias (`ENEMY_BOUNDARY_MARGIN` = 60,
+`ENEMY_BOUNDARY_STEER` = 1.5) and enemy-to-enemy separation (see §8).
+
+Firing: while chasing a live player, `m_fireTimer` counts down the form's
+interval (multiplied by wave-level pacing — §10) and on expiry the enemy sets
+`m_shotRequested` and computes `m_shotAimPoint` via
+`ComputeShotAimPoint`:
+
+- Wave level 1: always the player's CURRENT position (no lead).
+- Otherwise: alternating cycle of `ENEMY1_PREDICT_CYCLE` = 2 shots with
+  `ENEMY1_PREDICT_IN_CYCLE` = 1 predictive — strict C,P,C,P alternation.
+- Predictive aim = playerPos + velocity * travelTime, where travelTime =
+  distance / `ENEMY_PROJ_SPEED` (380 px/s), capped at
+  `ENEMY1_AIM_MAX_PREDICT_TIME` = 0.6 s and lead distance capped at
+  `ENEMY1_AIM_MAX_LEAD` = 280 px.
+- Wave level 7 (Wave 5): EVERY shot predicts, with a deterministic
+  per-shot jittered factor `W5_T1_AIM_FACTOR_MIN..+SPAN` = 0.70..0.85.
+- Wave levels 8-13 (Final Round): every shot predicts with base
+  `BOSS_T_AIM_BASE` = 0.78 + `BOSS_T_AIM_STEP` = 0.04 per mini-wave
+  (cap 0.97) + `BOSS_T_AIM_JITTER` = 0.04 deterministic spread.
+
+Projectile dispatch (Game::FireEnemyProjectile): spawn 24 px ahead of the
+ship toward `m_shotAimPoint`, per-form speed/damage/color:
+
+    Fighter      ENEMY_PROJ_SPEED 380,  ENEMY1_PROJ_DAMAGE 2,  red
+    Frigate      FRIGATE_PROJ_SPEED 360, FRIGATE_PROJ_DAMAGE 2, cyan
+    Torpedo Ship TORPEDO_PROJ_SPEED 240, TORPEDO_PROJ_DAMAGE 4, amber
+                 + second identical shot queued 0.18 s later
+                 (TORPEDO_SECOND_SHOT_DELAY)
+
+Wave-1 pacing: while `m_wave1Stage` owns the shooter, Fighter shots use
+`WAVE1_T1_PROJ_SPEED` = 240 and Type 2 Torpedo shots use
+`WAVE1_T2_PROJ_SPEED` = 280 — sprites/damage/collision unchanged.
+
+Torpedo pod animation (variant 2 only): during the last
+`TORPEDO_POD_WARMUP` = 0.45 s of each fire cycle the six pod sprites slide
+toward the nose via `m_visual.SetPodExtension(ext)`, then snap shut as the
+shot spawns — tubes visibly open before firing.
+
+--------------------------------------------------------------------------------
+4. TYPE 2 — EnemyInterceptor (src/EnemyInterceptor.h/.cpp)
+--------------------------------------------------------------------------------
+
+The faster, heavier shooter: `ENEMY2_MAX_HEALTH` = 9, `radius` = 20,
+`ENEMY2_DRAW_SIZE` = 70. Same detection/chase/wander/separation contract
+as Type 1.
+
+Forms (variant into `ENEMY2_SKINS`, Nautolan/Nairan pack):
+
+    variant 0  Torpedo Ship — 0.55 s cadence, single shots
+    variant 1  Frigate      — 0.9 s cadence, 3-shot burst per trigger
+    variant 2  Fighter      — 0.5 s cadence, single shots
+
+Unified movement: like Type 1, ALL forms share `FollowSteering` pursuit
+while chasing — the older flank-pass/strafe/patrol movement patterns are
+GONE (explicit comment in code). Per-form identity = fire cadence,
+projectile stats, burst count, visuals.
+
+Unique movement detail: the Torpedo Ship (moveMode 0) wanders inside the
+CAMERA VIEW even while the player is alive (it patrols the fight area);
+the other forms only view-bounds their wander while the player is dead.
+
+Firing: `m_shotRequested` on cooldown expiry. Game::FireInterceptorProjectile
+aims at `m_shotAimPoint` ONLY when `m_waveLevel >= 7`; all earlier levels
+aim at the player's live position. Aim computation (in Update):
+
+- Wave level 7: every shot predicts with jittered factor
+  `W5_T2_AIM_FACTOR_MIN..+SPAN` = 0.85..0.95, travel-time lead capped at
+  `W5_T2_AIM_MAX_PREDICT_TIME` = 0.6 s / `W5_T2_AIM_MAX_LEAD` = 320 px.
+- Wave levels 8-13: same math, factor base `BOSS_T_AIM_BASE` = 0.78 +
+  `BOSS_T_AIM_STEP` per mini-wave (cap 0.97) + jitter — near-perfect by
+  the closing waves.
+
+Projectile dispatch: first shot spawns immediately 24 px ahead; `burstCount`
+- 1 follow-ups queue through `m_pendingShots` at `T2_BURST_STAGGER` =
+0.12 s intervals, tagged `10 + visualVariant` so a form toggle cancels only
+its own queue.
+
+    Torpedo Ship  ENEMY2_PROJ_SPEED 480, ENEMY2_PROJ_DAMAGE 5, orange, burst 1
+    Frigate       T2FRIGATE_PROJ_SPEED 420, T2FRIGATE_PROJ_DAMAGE 3, teal, burst 3
+    Fighter       T2FIGHTER_PROJ_SPEED 470, T2FIGHTER_PROJ_DAMAGE 4, rose, burst 1
+
+Speeds: 220 px/s normal / 330 px/s while the player accelerates
+(`ENEMY2_SPEED_NORMAL`/`ENEMY2_SPEED_PLAYER_ACCEL`); same
+FollowSteering anchors as Type 1 (no wave speed cap except level 1's
+`FOLLOW_WAVE_SPEED_CAP`).
+
+--------------------------------------------------------------------------------
+5. TYPE 3 — EnemyBomber (src/EnemyBomber.h/.cpp)
+--------------------------------------------------------------------------------
+
+The bomb-layer: a slow, player-independent wanderer that lobs area bombs.
+`ENEMY3_MAX_HEALTH` = 8, `ENEMY3_SPEED` = 120 px/s, `ENEMY3_DRAW_SIZE` = 86,
+`ENEMY3_TURN_RATE` = 4.0 (turn-rate-limited heading — every direction
+change is a gradual curve). Four Nautolan skins: Frigate / Bomber /
+Battlecruiser / Dreadnought; the game fields `m_visualVariant` = 3
+(Dreadnought) for both bomber instances.
+
+Movement — the ONLY enemy that does NOT chase:
+
+- Wanders toward random destinations at 120 px/s, repicking on arrival
+  (`ENEMY3_ARRIVE_DISTANCE` = 30 px).
+- Wave mode (`m_waveLevel != 0`): wander bounds = camera view +
+  `ENEMY3_WAVE_VIEW_MARGIN` = 180 px — it can never be lost.
+- Sandbox mode (level 0): wander bounds = a fixed window around
+  `m_homePos` (its spawn anchor, ±8000 wu).
+- Hazard avoidance: Game accumulates repulsion from asteroids and other
+  enemies into `avoidDir`; the bomber exponentially smooths it
+  (`m_avoidSmooth`, lerp 8/s), clamps magnitude to `ENEMY3_AVOID_MAX` = 1.5,
+  and biases its wander direction — it steers AROUND hazards instead of
+  dying on them (genuine contacts still trigger mutual destruction).
+- `playerPos` is used ONLY for the attack range gate — never movement.
+
+Attack model (`m_bombRequested` one-frame flag -> Game spawns `Bomb`):
+
+    waveLevel 0  sandbox: 3.5 s cadence, only while player < 900 px
+    waveLevel 1  Wave 1:   6 s cadence (ENEMY3_WAVE_ATTACK_INTERVAL)
+    waveLevel 2  Wave 2:   5 s cadence
+    waveLevel 3  Wave 3 env: 4 s cadence, random in-view target
+    waveLevel 4  Wave 3 tgt: 6 s cycle = 3-bomb sequence, 0.45 s apart
+                             (ENEMY3_W3_SEQ_COUNT/GAP); each bomb snapshots
+                             the player's position at ITS launch
+    waveLevel 5  Wave 4/5 tactical: ENEMY3_W4_ATTACK_INTERVAL = 2.0 s,
+                  predicted-position targeting (Game-side, see §7)
+    waveLevel 9  Final Round: ENEMY3_BOSS_ATTACK_INTERVAL = 0.8 s,
+                  predicted-position targeting
+
+Wave mode drops the 900 px range gate entirely — the camera bounds already
+keep it near the player.
+
+Respawn/lifecycle: `RespawnAt(pos)` restores position and — only if
+`m_health <= 0` (a genuine player kill) — full health; environmental
+deaths keep accumulated damage. `ResetTo(pos)` re-anchors for wave entry.
+`DelayNextAttack(seconds)` shifts the attack clock (used for the Wave-4
+second bomber's 1.5 s phase offset and boss-respawn cadence). Game owns
+all respawn timing (`BOMBER_RESPAWN_DELAY` = 5 s in Waves 1-5,
+`BOSS_T3_RESPAWN_DELAY` = 15 s in the Final Round).
+
+--------------------------------------------------------------------------------
+6. BOMB — TYPE 3 ORDNANCE (src/Bomb.h/.cpp)
+--------------------------------------------------------------------------------
+
+Two-stage attack entity, NOT an EnemyProjectile:
+
+    Phase Flight: small white circle (BOMB_RADIUS = 5) flies at
+        BOMB_SPEED = 300 px/s toward a LOCKED target — trajectory set at
+        construction, never tracks or homes. Lifetime cap 8 s; optional
+        `airTime` fuse (Wave 3+ bombs use `ENEMY3_W3_BOMB_AIRTIME` = 2 s —
+        the detonation sequence starts mid-flight if the fuse expires).
+    Phase Charge: on arrival/fuse, Particle03 growing circle for
+        BOMB_CHARGE_DURATION = 0.7 s (overridable per-bomb).
+    Phase Burst:  Particle02 + Particle04 burst for BOMB_BURST_DURATION =
+        0.6 s, then `ConsumeDetonation` fires exactly once.
+
+Detonation: Game consumes the flag, spawns the standard asteroid-explosion
+visuals at the blast center (`SpawnBombExplosion`), applies
+`IsInsideBlast`/`ApplyBlastToPlayer` (BOMB_EXPLOSION_RADIUS = 90 px,
+BOMB_EXPLOSION_DAMAGE = 20), camera shake (`SHAKE_BOMB` = 2.5), and the
+one-shot `supernatural_explosion` sound. `sizeScale` (Wave-5 Apocalypse
+uses 2.0) scales visuals AND blast radius.
+
+`ApplyBlastToPlayer` is direction-aware: the bomb's locked travel
+direction feeds the directional-shield check, so frontal blasts can be
+absorbed by the E-shield while rear-hemisphere blasts still damage.
+
+Wave-5 Bomb Apocalypse (Game-side, `SpawnApocalypseBombs` /
+`SpawnReactiveBombs`): random 10-20 s events with a 1.5 s alarm + red
+warning, then the whole visible view fills with up to 140 bombs on
+staggered fuses (base 0.6 s + radial chain spread 2.5 s + 0.6 s jitter,
+170 px spacing grid, 170 px player clearance, 3.6 s tail). While the event
+resolves, relocating >= `W5_APOC_REACTIVE_DIST` = 450 px pulls up to 4
+clusters of 8 chase-bombs each on a 300 px ring (2 s grace, 3 s cooldown,
+160 px bomb spacing). All Apocalypse bombs detonate at 2x size.
+
+--------------------------------------------------------------------------------
+7. WAVE TARGETING RULES FOR BOMBS (Game-side)
+--------------------------------------------------------------------------------
+
+Bombs never home — Game chooses the locked target per wave:
+
+- Wave 1: player position + random offset 100-240 px
+  (WAVE1_BOMB_TARGET_MIN/MAX_OFFSET) — deliberately near-miss.
+- Wave 3 environmental bomber: fully random point inside the camera view —
+  NOT the player's position.
+- Wave 3 targeted bomber: player's position at each launch (3-bomb seq).
+- Wave 4 tactical bombers (BOTH m_bomber and m_bomber2, wave level 5):
+  ALWAYS predicted — target = playerPos + velocity * leadTime where
+  leadTime = (distance / BOMB_SPEED) * `W4_PREDICTION_FACTOR` = 0.6 —
+  a deliberately partial intercept, dodgeable. `W4_T3_PHASE_OFFSET` =
+  1.5 s desyncs the second bomber's cadence.
+- Wave 5 tactical bomber (wave level 5): same predicted formula.
+- Final Round bomber (wave level 9): same predicted formula at 0.8 s
+  cadence.
+
+--------------------------------------------------------------------------------
+8. COLLISION AND MUTUAL DESTRUCTION
+--------------------------------------------------------------------------------
+
+Contact damage to the player: `ENEMY_CONTACT_DAMAGE` = 10 per touch,
+resolved in `Game::CheckEnemyPlayerContacts` for every live enemy, both
+bombers, and roster members — the enemy is destroyed (explosion FX +
+`Destroy()`) while the player takes the hit through `TakeDamage` (shields
+and invulnerability still apply).
+
+Non-player destruction — ALL environmental deaths preserve `m_health` and
+award NO score/kill credit; respawn timers bring the hull back:
+
+- `ResolveBomberMutualDestruction`: the active Type 3 bomber vs any
+  Type 1/2 enemy or asteroid — BOTH parties explode at the contact point
+  (asteroid-pair FX for rocks).
+- `ResolveRosterCollisions` (shared by Waves 3/4/5/Final Round): roster
+  enemy vs asteroid (both die), roster vs roster (both die), roster vs
+  bomber (both die), bomber vs bomber (both die).
+- `ResolvePlayerAsteroidContact`: the PLAYER vs asteroid — player pushed
+  out + 10 damage unless shielded; rock destroyed.
+- Fixed Wave 1/2 enemies use the same ram/contact rules in
+  `CheckEnemyPlayerContacts`.
+
+Genuine kills — ONLY player projectiles (or the Energy Wave's roster
+credit) set a roster slot's `state = 2` (Defeated) and award score once:
+`ENEMY1_KILL_SCORE` = 100, `ENEMY2_KILL_SCORE` = 200,
+`ENEMY3_KILL_SCORE` = 300. The boss roster reuses the same credit path.
+
+Enemy separation: soft repulsion steering inside
+`ENEMY_SEPARATION_SOFT_DIST` = 110 px (bias strength 1.5) plus a hard
+minimum gap `ENEMY_SEPARATION_MIN_DIST` = 56 px resolved by a dt-capped
+positional trim at `ENEMY_SEPARATION_RESOLVE_SPEED` = 300 px/s — smooth,
+no teleport snaps. Roster enemies separate only against SAME-FAMILY
+members (Type 1 vs Type 1, Type 2 vs Type 2), never cross-type or bombers.
+
+Suppression: while the player is at/below critical health, every enemy
+retreats outside the camera view (`ENEMY_RETREAT_SPEED` = 450,
+`ENEMY_RETREAT_MARGIN` = 100 px beyond view edge), cannot fire, and cannot
+respawn; normal AI resumes after `ENEMY_RECOVERY_DELAY` = 3 s above
+threshold. `m_respawnPrepTimer` holds the same safe period after player
+respawn. The boss obeys the same gates (holds position, queues volleys).
+
+--------------------------------------------------------------------------------
+9. SPAWNING AND WAVES
+--------------------------------------------------------------------------------
+
+Wave 1 (stage machine Announcement -> Fighter -> TorpedoShip -> ...):
+- `m_testEnemy` (Type 1 Fighter) spawns at Fighter stage; on its genuine
+  kill the stage advances.
+- `m_testEnemy2` (Type 2 Torpedo Ship) spawns after the Fighter dies.
+- `m_bomber` (Type 3, wave level 1) exists from the Fighter stage onward
+  (`BomberActive()` = wave1Stage != Announcement) and stays active in the
+  post-wave sandbox.
+- Type 1 Frigate/Torpedo Ship and Type 2 Frigate/Fighter stay disabled in
+  Wave 1.
+- On Wave-1 completion: `Player::UnlockDirectionalShield()` (E-shield) and
+  `SetWeapon2Allowed(true)` (BigSpaceGun) — Player-side gates, not
+  SessionRewards.
+
+Wave 2: two mini-waves (`WAVE2_MINI_DELAY` = 2 s apart) at wave level 2 —
+Mini-Wave 1 = Type 1 Fighter + Type 2 Torpedo Ship; Mini-Wave 2 = Type 2
+Fighter + Type 1 Frigate. Completion requires all four genuine kills plus
+the Bomber's genuine kill (`m_w2T3Defeated`); `m_bomber` runs at level 2
+(5 s bombs) across both mini-waves.
+
+Waves 3-5 and Final Round share ONE roster system:
+
+- `BuildWaveRoster` constructs `W3EnemySlot`s — each slot owns either a
+  `std::unique_ptr<Enemy>` (type 1) or `EnemyInterceptor` (type 2), a
+  `form` (0-2, all three forms guaranteed at least once), a `miniWave`
+  index, a `spawnDelay` (`W3_MEMBER_GAP` = 0.6 s stagger within a
+  mini-wave), `state` (0 pending / 1 active / 2 defeated), and respawn
+  bookkeeping. Types and forms are shuffled; mini-wave sizes are fixed.
+- `UpdateSpawnDirector` advances mini-waves ONLY when every member of the
+  current one is GENUINELY defeated (state 2) — environmental deaths can
+  never advance the wave. Spawns cap at `W3_MAX_ACTIVE` = 4 live Type 1/2
+  enemies; overdue members wait, never skip.
+- Per-slot `memberLevel = waveLevel + levelStep * miniWave` feeds
+  `SetWaveBehavior` (levelStep is 0 for Waves 3-5, 1 for the Final Round).
+- `UpdateRosterEnemies` runs each active enemy's `Update` and dispatches
+  `m_shotRequested` to the per-form projectile tables (same speeds,
+  damages, colors, burst counts as the fixed enemies), scaled by
+  `projDamageScale` (Final Round only).
+- `UpdateRosterRespawns`: destroyed-but-not-defeated members return
+  in-view after `ENEMY_RESPAWN_DELAY` = 2 s via `RespawnAt`, preserving
+  accumulated damage.
+
+Roster layouts:
+
+    Wave 3:  5xT1 + 5xT2, mini-waves 2-2-3-3 (10 total), level 3
+             + m_bomber level 3 (env) + m_bomber2 level 4 (targeted)
+    Wave 4:  6xT1 + 6xT2, mini-waves 2-3-3-4 (12 total), level 6
+             + BOTH bombers level 5 (tactical, predicted)
+    Wave 5:  8xT1 + 8xT2, mini-waves 2-2-2-3-3-4 (16 total), level 7
+             + m_bomber level 5 (tactical)
+    Final:   9xT1 + 9xT2, mini-waves 2-2-3-3-4-4 (18 total), levels 8-13
+             + m_bomber level 9
+
+Wave completion requires the required genuine kills of EACH type
+(W3: 5+5, W4: 6+6, W5: 8+8, Final: 9+9) plus the wave's bomber conditions
+— Wave 3 needs BOTH bombers' final genuine kills, Wave 4 each tactical
+bombber's post-twelve kill is final, Wave 5 needs its single bomber's
+final kill, and the Final Round needs the roster clears + the Type 3's
+post-clear final kill AND the boss's defeat. Early bomber kills respawn
+and never count. Completion grants the
+redeem rewards: W1 -> E-shield + BigSpaceGun, W2 -> Weapon5 (Rocket) +
+Acceleration Bar, W3-entry -> DamageStones + EnergyWave (re-asserted at
+W4 entry), W4 -> TimeSlow + OrbitSplash, W5 -> TeleportGalaxy +
+MagnetStone.
+
+--------------------------------------------------------------------------------
+10. PER-WAVE DIFFICULTY MODEL
+--------------------------------------------------------------------------------
+
+`SetWaveBehavior(waveLevel)` is the single per-enemy difficulty dial;
+`m_waveLevel` persists across respawns (fresh spawns only for the boss
+hull scaling). Level map:
+
+    0  sandbox/normal
+    1  Wave 1: 2x fire interval, 0.75x speed, current-position aim only,
+       FOLLOW_WAVE_SPEED_CAP 260, slower projectile speeds
+    2  Wave 2: 1.3x fire interval (T1), 0.9x speed, WAVE2_EASY_* for T2
+    3  Wave 3 roster: baseline
+    6  Wave 4 roster: W4_ROSTER_SPEED_MULT 0.9x final velocity
+    7  Wave 5 roster: W5_ROSTER_SPEED_MULT 0.95x + EVERY-shot predictive
+       aim (jittered 0.70-0.85 T1 / 0.85-0.95 T2)
+    8-13 Final Round mini-waves 1-6: per-level
+       speed = 1.0 + 0.05*(level-8), fire interval *max(0.55, 0.90 -
+       0.06*(level-8)), aim factor 0.78 + 0.04*(level-8) cap 0.97 +jitter,
+       hull = base * (1.15 + 0.05*(level-8)) — set fresh on spawn only,
+       so environmental respawns keep accumulated damage
+
+Projectile damage also ramps in the Final Round via
+`UpdateRosterEnemies(..., projDamageScale)`.
+
+--------------------------------------------------------------------------------
+11. FINAL ROUND BOSS (src/Boss.h/.cpp)
+--------------------------------------------------------------------------------
+
+`PrepareFinalRound` parks the sandbox, builds the 18-enemy roster
+(§9), clears all ordnance, calls `m_boss.Init(hoverTarget)` (hull = enemy
+pack-1 Dreadnought via `EnemyShipVisual`), and arms the Type 3 at level 9.
+
+Boss entity:
+
+- `MAX_HEALTH` = 2000, `SHIELD_MAX_POINTS` = 100, `BOSS_DRAW_SIZE` = 280,
+  `BOSS_BODY_RADIUS` = 105 (bullet-hit reach), `BOSS_ZONE_RADIUS` = 195
+  (no-entry protected zone).
+- Stages (Game-owned `FinalRoundStage`): Intro (`INTRO_DURATION` = 2.6 s
+  entrance flight + `FIRST_ATTACK_DELAY` = 3.0 s calm beat) -> Active ->
+  Defeat (`DEATH_DURATION` = 3.6 s destruction strip) -> Complete.
+- Motion: hovers ~380 px above the player (`m_hoverTarget`), slow drift
+  (`DRIFT_SPEED` = 42) with bob; frozen during suppression/respawn-prep/
+  player death — it cannot approach or attack while the player is safe.
+- Shield cycle: while `m_shieldActive`, ALL damage is absorbed by the
+  100-point pool — hull HP is untouchable. Depletion opens a vulnerable
+  window whose length shrinks with remaining HP fraction: >=75% -> 30 s,
+  >=50% -> 25 s, >=25% -> 20 s, below -> 15 s
+  (`VULN_TIME_TOP/HIGH/MID/LOW`); the shield then restores at full
+  strength. Shield edge transitions play `PlayBossShieldSound`.
+- Damage intake `TakeDamage(shieldDamage, hullDamage)`: while shielded
+  only the pool absorbs; while vulnerable the hull takes `hullDamage` —
+  Game passes `weaponDamage * BOSS_DAMAGE_MULT` (4x) as hullDamage and
+  the raw per-weapon damage as shieldDamage. Every landed hit increments
+  `m_hitCounter` (HUD "HITS: %03d").
+- Attacks (`UpdateCombat`): volley queue drained by Game via `TryGetVolley`
+  into the shared `m_enemyProjectiles` pool — PulseBurst = wide fan,
+  Ring = full 360 circle, projectiles evenly distributed across the arc,
+  spawned at `BOSS_DRAW_SIZE/2 + BOSS_PROJ_SPAWN_PAD` (30 px) with
+  `BOSS_PROJ_COLOR` magenta, `BOSS_PROJ_DAMAGE` = 3, `bossShot = true`
+  (Spark FX + `SHAKE_BOSS_HIT` on player impact). Pacing interpolates by
+  `HealthFraction()`: attack interval ~2.3 s -> 0.85 s, projectile speed
+  ~210 -> 390 px/s, pulse count 9 -> 14 across a ~3.6 rad arc, ring count
+  14 -> 26.
+- Protected zone: `ResolvePlayerContact` pushes the player out of the
+  195 px circle along the contact normal (eased `m_zonePush`); Game
+  applies `BOSS_CONTACT_DAMAGE` = 4 per `BOSS_CONTACT_COOLDOWN` = 0.9 s.
+- Time Slow interaction: the boss is NOT frozen by Time Slow —
+  `UpdateFinalRound`/`UpdateCombat` never check `m_timeSlowTimer`, so it
+  keeps drifting and queueing volleys (spawned projectiles still fly at
+  the 0.35x ordnance speed). Only the boss ROSTER and Type 3 freeze.
+- Rewards: boss HP <= 25% spawns the `TeleportGalaxy` pickup (teleports
+  the player to the boss's far side); Wave-5 rewards (MagnetStone every
+  40 s for a 10 s arena-wide stone pull, 5 HP healing stones) are active
+  during the fight.
+- Type 3 adds: any death while the fight is live respawns after
+  `BOSS_T3_RESPAWN_DELAY` = 15 s (independent of mini-wave transitions);
+  a death after all six mini-waves are cleared AND genuinely killed is
+  final. Mini-wave arrivals spawn on the boss's far side from the player
+  (`BOSS_SPAWN_ANCHOR_PAD` = 160 px past the zone).
+- Defeat: `!IsAlive()` -> Defeat stage; Game clears the roster, bombs,
+  galaxy ordnance, boss projectiles, and all respawn timers — nothing can
+  respawn. After the strip completes, FinalRoundStage::Complete +
+  Wave5Stage::Complete -> victory screen (score + time submitted).
+
+--------------------------------------------------------------------------------
+12. EXPLOSION FX AND VISUAL EFFECTS
+--------------------------------------------------------------------------------
+
+- `SpawnEnemyExplosion(pos, type, form/variant, drawSize)` — per-type/form
+  destruction strips; every enemy shares the white-hit-flash + additive
+  brighten pass on non-lethal hits.
+- Environmental deaths reuse the asteroid explosion set
+  (`SpawnAsteroidExplosion`/`SpawnAsteroidBlast`/`SpawnAsteroidDebris`) at
+  the contact midpoint plus `TriggerAsteroidExplosionSound`.
+- Bomb detonations spawn `SpawnBombExplosion` + the Bomb class's own
+  particle sequence.
+- Boss projectiles hitting the player spawn Spark FX + `SHAKE_BOSS_HIT`;
+  boss shield-break and volley sounds are boss-specific.
+- `ProjectileImpact` strips (0.5 s, 42 px) play at projectile contacts via
+  each projectile's `m_impactSkin`.
+- Camera shake constants: SHAKE_BIG_GUN 1.2, SHAKE_ROCKET 0.5, SHAKE_DEATH
+  4.0, SHAKE_BOMB 2.5, SHAKE_BOSS_HIT 1.4, clamped SHAKE_MAX 5.0,
+  exponential decay 6.0.
+- Audio: shared `PlayEnemyShootSound` once per trigger (burst follow-ups
+  stay silent), `TriggerAsteroidExplosionSound` for environmental kills,
+  boss pulse/ring/shield cues.
+
+--------------------------------------------------------------------------------
+13. KEY Game.cpp INTEGRATION POINTS
+--------------------------------------------------------------------------------
+
+- Update order (relevant slice): transport -> black hole -> weapon gates
+  -> player update -> enemies (suppression/prep gated) -> pending shots ->
+  projectiles -> bombs -> asteroids -> collisions -> respawns -> boss
+  stage machine -> energy wave / time slow / orbit splash -> victory check.
+- `UpdateEnemyRespawns` — fixed Wave 1/2 enemies; `UpdateRosterRespawns`
+  — roster waves; `UpdateW3Respawns`/`UpdateW4Respawns`/boss variants —
+  add bomber respawn timers.
+- `TryFindEnemySpawnPos` / `TryFindBomberSpawnPos` — spawn validation
+  (min player/enemy distance, galaxy keep-outs `GALAXY_ENTITY_CLEAR` =
+  600, view anchor for roster waves; boss waves anchor behind the boss).
+- `CheckBulletEnemyHits` — closest-target rule, hitKind dispatch
+  (1-10 fixed + 100+/200+/300+/400+ roster-indexed), score once per
+  genuine kill, `NotifyHit` on non-lethal hits, `MaybeDropStone` for
+  Wave-4+ drops.
+- `DevJumpToWave`/`UpdateDevMenu` — F10 wave jumps rebuild rosters and
+  re-assert wave behaviors.
+
+--------------------------------------------------------------------------------
+14. REMAINING LIMITATIONS / NOTES
+--------------------------------------------------------------------------------
+
+- Type 1 `EnemyFormTuning` still carries `moveMode`/`orbitRadius`/
+  `orbitSpeedRadS`/`maxSpeed` fields that are NEVER read — all forms share
+  FollowSteering. Same for Type 2's moveMode (only used for the Torpedo
+  Ship's view-bounded wander). These are vestigial data, not live behavior.
+- Enemy classes deliberately share no base class — Game duck-types them
+  through generic lambdas (`withEnemy`, `destroyTouchingEnemy`) for the
+  collision passes.
+- Enemy projectiles have no homing; all lead comes from aim-point choice
+  at fire time (or boss volleys' radial patterns).
+- The boss never owns projectiles — it queues `Volley` descriptors and
+  Game materializes them in the shared pool.
+- Difficulty lives entirely in `m_waveLevel` + Game-side multipliers;
+  there is no per-enemy AI "personality" beyond form tuning.
+================================================================================
