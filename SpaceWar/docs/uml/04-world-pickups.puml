@@ -1,0 +1,182 @@
+@startuml SPACEWAR — World, Pickups & Transport
+' World subsystem: infinite backdrop, asteroids, pickups,
+' galaxy portals/transport. Source of truth: src/Asteroid.h,
+' SpaceBackground.h, ChunkDecor.h, HealingStone.h, Wave4Stone.h,
+' MagnetStone.h, TeleportGalaxy.h, Game.h transport/FX members.
+
+skinparam shadowing false
+
+title SPACEWAR — World, Pickups & Galaxy Transport
+
+' ==================================================================
+' Deterministic world generation (header-only namespaces)
+' ==================================================================
+class ChunkRand << (namespace) >> {
+  + {static} uint64_t Hash(int64_t cx, int64_t cy, uint64_t salt)
+  + {static} float Unit(uint64_t& state)
+  + {static} int   Range(uint64_t& state, int n)
+}
+class GalaxyField << (namespace) >> {
+  + {static} int64_t CellIndex(float v)
+  + {static} bool RollGalaxy(int64_t cx, int64_t cy,
+                             float& outX, float& outY)
+  + {static} bool TryGetGalaxy(int64_t cx, int64_t cy,
+                               float& outX, float& outY)
+  + {static} bool GalaxyCenterNear(float x, float y, float radius,
+                                   float& outX, float& outY)
+}
+note right of GalaxyField
+  CELL_SIZE=8192, CELL_PROB=0.5, EDGE_MARGIN=2000,
+  MIN_GALAXY_SPACING=8000, pinned landmark at (21000, 5000).
+  Single source of truth shared by SpaceBackground (render)
+  and Game (portal checks, spawn keep-outs).
+end note
+
+' ==================================================================
+' Backdrop
+' ==================================================================
+class SpaceBackground {
+  - Texture2D m_atmosphere     ' background1 — tiled universe base
+  - Texture2D m_starLayer      ' background3 — tiled starfield
+  - Texture2D m_nebula         ' background2 — fumes/nebulae
+  - Texture2D m_planetSheet    ' background4 — planets/stars atlas
+  - Texture2D m_galaxy         ' background5 — distant galaxy sprite
+  - struct DecorElement { Texture2D* texture; Rectangle src;
+      Vector2 worldPos; float worldSize, alpha, parallax;
+      Vector2 drift; int layer }
+  - std::vector<DecorElement> m_decor
+  - int   m_screenWidth, m_screenHeight
+  - float m_worldWidth, m_worldHeight, m_animTime
+  - struct Meteor { Vector2 pos, vel; float life, maxLife,
+      brightness, trailTime, size }
+  - std::vector<Meteor> m_meteors
+  - float m_meteorTimer
+  + SpaceBackground(int screenW, int screenH,
+                    float worldW, float worldH)
+  + ~SpaceBackground()
+  + void Update(float dt, const Camera2D& camera)
+  + void Draw(const Camera2D& camera) const
+  + void DrawGalaxyTravel(float cover) const
+  + void DrawGalaxySprite(Vector2 worldPos, float worldSize) const
+  .. private ..
+  + static Texture2D LoadTextureSafe(const char* subdir,
+                                     const char* fileName)
+  + void SpawnMeteor(const Camera2D& camera)
+  + void DrawTiledLayer(...) / DrawDecorLayer(...) const
+  + void DrawChunkDecor(const Camera2D&, int kind) const
+  + void DrawChunkGalaxies(const Camera2D&) const
+}
+SpaceBackground ..> ChunkRand : "per-chunk decor hashing"
+SpaceBackground ..> GalaxyField : "procedural galaxy placement"
+Game *-- SpaceBackground : "m_background — drawn inside BeginMode2D"
+
+' ==================================================================
+' Asteroid field
+' ==================================================================
+class Asteroid {
+  - Vector2 position, velocity
+  - float   rotation, rotationSpeed
+  - float   collisionRadius, health
+  - AsteroidSizeClass sizeClass
+  - Rectangle srcRect
+  - float   drawScale, drawWidth, drawHeight
+  - bool    isMeteor            ' critical-health meteor-rain marker
+  - bool    m_contactSoundLatch ' shielded-contact SFX edge latch
+  + Asteroid()
+  + Asteroid(Vector2 spawnPos, Vector2 driftVelocity,
+             AsteroidSizeClass cls, bool meteor = false)
+  + void Update(float deltaTime)
+  + void Draw() const
+  + static float RadiusForClass(AsteroidSizeClass cls)
+  + void TakeDamage(float damageAmount)
+  + bool IsDestroyed() const
+  + bool Touches(Vector2 otherPos, float otherRadius) const
+  + float DistanceTo(Vector2 worldPos) const
+  .. private ..
+  + void InitFromClass(AsteroidSizeClass cls)
+}
+enum AsteroidSizeClass {
+  Small
+  Medium
+  Large
+}
+Game *-- Asteroid : "1..* m_asteroids — spawn/cull/collide in Game"
+Asteroid ..> Game : "friend class Game (position/sizeClass access)"
+
+' ==================================================================
+' Pickups (all share lifetime + Overlaps contract; friend Game)
+' ==================================================================
+class HealingStone {
+  - Vector2 position
+  - float   lifetimeRemaining
+  - float   animTimer
+  + HealingStone(Vector2 spawnPos)
+  + void Update(float dt) / Draw() const
+  + bool IsExpired() const
+  + bool Overlaps(Vector2 otherPos, float otherRadius) const
+}
+class Wave4Stone {
+  - Vector2        position
+  - Wave4StoneKind kind
+  - float          lifetimeRemaining, animTimer
+  + Wave4Stone(Vector2 spawnPos, Wave4StoneKind stoneKind)
+  + void Update(float dt) / Draw() const
+  + bool IsExpired() const
+  + bool Overlaps(Vector2 otherPos, float otherRadius) const
+}
+enum Wave4StoneKind {
+  DamageBooster = 0
+  Energy = 1
+}
+class MagnetStone {
+  - Vector2 position
+  - float   lifetimeRemaining, animTimer
+  + MagnetStone(Vector2 spawnPos)
+  + void Update(float dt) / Draw() const
+  + bool IsExpired() const
+  + bool Overlaps(Vector2 otherPos, float otherRadius) const
+}
+class TeleportGalaxy {
+  - Vector2 position
+  - float   animTimer
+  + explicit TeleportGalaxy(Vector2 spawnPos)
+  + void Update(float dt)
+  + bool Overlaps(Vector2 otherPos, float otherRadius) const
+}
+Game *-- HealingStone : "1..* m_healingStones — spawn timer in Game"
+Game *-- Wave4Stone   : "1..* m_w4Stones — DamageBooster arena spawns, Energy enemy drops"
+Game *-- MagnetStone  : "1..* m_magnetStones — <=1 live, 20s cycle"
+Game *-- TeleportGalaxy : "<=1 live — spawns once at boss <=25% HP"
+HealingStone ..> Game : "friend — Game reads position for FX/overlap"
+Wave4Stone ..> Game   : "friend — Game reads kind/position"
+MagnetStone ..> Game  : "friend — Game reads position"
+TeleportGalaxy ..> Game : "friend — Game reads position/animTimer"
+
+note bottom of Wave4Stone
+  HEALING_AMOUNT=1.0 (1% HP), HEALING_STONE_LIFETIME=3s,
+  W4_STONE_LIFETIME=5s, MAGNET_STONE_LIFETIME=6s (grants 10s
+  attraction), TELEPORT_GALAXY_RADIUS=40,
+  GALAXY_HP_THRESHOLD=0.25.
+end note
+
+' ==================================================================
+' Game-owned world/transport state (Game.h — no separate classes)
+' ==================================================================
+note right of SpaceBackground
+  Game transport & critical-health world systems (Game.h):
+  - Galaxy transport: m_transportTimer, m_transportRelocated,
+    UpdateTransport / CheckBlackHoleContact /
+    TryFindTransportDestination / DrawTransportWarp — warp sequence
+    on galaxy-center contact, player relocated at peak coverage.
+  - Black hole: GalaxyField::GalaxyCenterNear gates contact;
+    m_blackHoleCooldown, m_blackHoleFlashTimer (1s flash).
+  - Critical-health meteor rain: m_rainSpawnTimer + isMeteor
+    Asteroids + m_meteorFlames trail particles.
+  - Cosmic gather FX: m_cosmicMotes + m_cosmicGatherTimer armed
+    only by black-hole teleport.
+  - Asteroid FX pools: m_asteroidDebris, m_asteroidBlasts,
+    m_asteroidExplosions, m_enemyExplosions.
+  - Pickup FX: m_collectParticles, m_collectBursts, m_healGlowTimer,
+    m_shieldImpacts.
+end note
+@enduml

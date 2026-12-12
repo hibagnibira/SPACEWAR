@@ -1,0 +1,526 @@
+@startuml SPACEWAR — Architecture Overview
+' Complete project class diagram: central Game coordinator, owned
+' entities, screen overlays, and shared services/namespaces.
+' Source of truth: src/*.h — generated for documentation only.
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam packageStyle rectangle
+
+title SPACEWAR — Overall Architecture
+
+' ------------------------------------------------------------------
+' Enums (top-level UML view of nested C++ enums)
+' ------------------------------------------------------------------
+enum PlayerWeaponType {
+  None = -1
+  AutoCannon
+  BigSpaceGun
+  Rocket
+  Zapper
+}
+enum PlayerShieldKind {
+  None
+  Stone
+  Directional
+  Boost
+}
+enum SessionReward {
+  Weapon5
+  AccelerationBar
+  DamageStones
+  EnergyWave
+  TimeSlow
+  OrbitSplash
+  TeleportGalaxy
+  MagnetStone
+}
+enum Wave4StoneKind {
+  DamageBooster = 0
+  Energy = 1
+}
+enum AsteroidSizeClass {
+  Small
+  Medium
+  Large
+}
+enum BombPhase {
+  Flight
+  Charge
+  Burst
+}
+enum BossVolleyKind {
+  PulseBurst
+  Ring
+}
+enum MusicTrack {
+  None
+  Menu
+  Gameplay
+}
+enum WaveStage {
+  Announcement
+  Fighter
+  TorpedoShip
+  Finishing
+  Complete
+}
+enum Wave2Stage {
+  Inactive
+  Prep
+  MiniWave1
+  MiniWave2
+  Complete
+}
+enum WaveActiveStage {
+  Inactive
+  Prep
+  Active
+  Complete
+}
+enum FinalRoundStage {
+  Inactive
+  Intro
+  Active
+  Defeat
+  Complete
+}
+enum HudIconKind {
+  Shield
+  EnergyWave
+  DamageBoost
+  OrbitSplash
+  TimeSlow
+}
+
+' ------------------------------------------------------------------
+' Central coordinator
+' ------------------------------------------------------------------
+class Game {
+  .. core ..
+  - int m_screenWidth, m_screenHeight
+  - float m_worldWidth, m_worldHeight
+  - Camera2D m_camera
+  - float m_gameTimer, m_gameTimerRunning
+  .. screens / overlays ..
+  - MainMenu m_mainMenu
+  - PauseMenu m_pauseMenu
+  - RedeemScreen m_redeem
+  - GameOverMenu m_gameOverMenu
+  - VictoryMenu m_victoryMenu
+  - bool m_mainMenuOpen, m_paused, m_gameOver
+  .. player / world ..
+  - Player m_player
+  - SpaceBackground m_background
+  - std::vector<Asteroid> m_asteroids
+  - std::vector<Bullet> m_bullets
+  - std::vector<EnemyProjectile> m_enemyProjectiles
+  - std::vector<ProjectileImpact> m_projImpacts
+  - std::vector<Bomb> m_bombs
+  .. enemies ..
+  - Enemy m_testEnemy, m_frigate, m_torpedoShip
+  - EnemyInterceptor m_testEnemy2, m_enemy2Frigate, m_enemy2Fighter
+  - EnemyBomber m_bomber, m_bomber2
+  - Boss m_boss
+  .. pickups ..
+  - std::vector<HealingStone> m_healingStones
+  - std::vector<Wave4Stone> m_w4Stones
+  - std::vector<MagnetStone> m_magnetStones
+  - std::vector<TeleportGalaxy> m_bossGalaxies
+  .. wave state machines ..
+  - WaveStage m_wave1Stage
+  - Wave2Stage m_wave2Stage
+  - WaveActiveStage m_wave3Stage, m_wave4Stage, m_wave5Stage
+  - FinalRoundStage m_finalRoundStage
+  .. meta progression ..
+  - UnlockProgress m_unlocks
+  - HighScore m_highScore
+  - int m_score, m_lives, m_levelStartScore
+  - MusicDirector m_music
+  .. FX pools (structs in Game.h) ..
+  - std::vector<AsteroidDebris> m_asteroidDebris
+  - std::vector<AsteroidBlast> m_asteroidBlasts
+  - std::vector<AsteroidExplosion> m_asteroidExplosions
+  - std::vector<EnemyExplosion> m_enemyExplosions
+  - std::vector<MeteorFlame> m_meteorFlames
+  - std::vector<CosmicMote> m_cosmicMotes
+  - std::vector<CollectParticle> m_collectParticles
+  - std::vector<CollectBurst> m_collectBursts
+  - std::vector<ShieldImpact> m_shieldImpacts
+  - std::vector<HitSpark> m_hitSparks
+  .. abilities ..
+  - float m_timeSlowTimer, m_timeSlowCooldown
+  - float m_orbitSplashTimer, m_orbitSplashCooldown
+  - int m_energyWaveCharge
+  - float m_damageBoostTimer, m_magnetTimer
+  .. projectile skins (non-owning visual strips) ..
+  - ProjectileSkin m_projSkinType1, m_projSkinType2
+  - ProjectileSkin m_projSkinFrigate, m_projSkinTorpedo
+  - ProjectileSkin m_projSkinT2Frigate, m_projSkinT2Fighter
+  - ProjectileSkin m_impactSkinType1, m_impactSkinType2
+  - ProjectileSkin m_impactSkinFrigate, m_impactSkinTorpedo
+  - ProjectileSkin m_impactSkinT2Frigate, m_impactSkinT2Fighter
+  + Init()
+  + Update(float dt)
+  + Draw()
+}
+
+' ------------------------------------------------------------------
+' Entrypoint
+' ------------------------------------------------------------------
+class main_entry_point {
+  + int main()
+}
+main_entry_point --> Game : creates window, Init/Run loop
+
+' ------------------------------------------------------------------
+' Player subsystem (composition)
+' ------------------------------------------------------------------
+class Player {
+  .. physics / input ..
+  - Vector2 m_position, m_velocity
+  - float m_rotation, m_energy, m_speedCap
+  - bool m_isShooting, m_isAccelerating
+  .. health / shields ..
+  - float m_health, m_invulnerabilityTimer
+  - float m_stoneShieldTimer, m_stoneHealPool
+  - float m_directionalShieldTimer, m_directionalCooldown
+  - bool m_eShieldUnlocked
+  - const UnlockProgress* m_sessionUnlocks
+  .. weapons ..
+  - PlayerWeaponType m_weapon
+  - Texture2D m_weaponTextures[4]
+  - Texture2D m_projectileTextures[4]
+  - bool m_weapon2Allowed, m_weapon6Allowed
+  .. FX pools ..
+  - ExplosionParticle m_explosion[56]
+  - RespawnParticle m_respawnParticles[24]
+  + Update(float dt, const Camera2D&)
+  + Draw() / DrawHealthBar() / DrawEnergyBar()
+  + TakeDamage(float) / Heal(float) / Respawn(const Camera2D&)
+  + SelectWeapon(int slot)
+  + ActivateStoneShield(float healAmount)
+  + UnlockDirectionalShield()
+  + SetWeapon2Allowed(bool) / SetWeapon6Allowed(bool)
+  + SetOrbitSplashMode(bool) / SetOrbitSplashGuard(bool)
+  + ShieldBlocksThreat(Vector2) / IdentifyBlockingShield(Vector2)
+  + DirectionShieldBlocks(Vector2)
+  + int MuzzleWorldPositions(Vector2*, int) const
+}
+Game *-- Player : m_player
+Player ..> PlayerWeaponType
+Player ..> PlayerShieldKind
+Player ..> UnlockProgress : non-owning query
+
+' ------------------------------------------------------------------
+' Combat entities (composition via std::vector / value members)
+' ------------------------------------------------------------------
+class Bullet {
+  - Vector2 position, velocity
+  - float speed, lifetimeRemaining, distanceTraveled, damage
+  - const Texture2D* sprite
+  + Update(float dt) / Draw()
+  + IsExpired() / GetBounds() / Destroy()
+}
+Game *-- Bullet : "1..* m_bullets"
+
+class EnemyProjectile {
+  - Vector2 position, velocity
+  - Color m_color
+  - float speed, lifetimeRemaining, distanceTraveled, m_damage
+  - const ProjectileSkin* m_skin
+  - const ProjectileSkin* m_impactSkin
+  - bool m_bossShot
+  + Update(float dt, float worldW, float worldH) / Draw()
+  + Touches(Vector2, float)
+  + ApplyToPlayer(Player&, PlayerShieldKind*) const
+  + ContactPointOnShip(Vector2, float) const
+}
+Game *-- EnemyProjectile : "1..* m_enemyProjectiles"
+EnemyProjectile ..> Player : ApplyToPlayer (damage path)
+
+class Bomb {
+  - BombPhase m_phase
+  - Vector2 m_position, m_target, m_direction
+  - float m_speed, m_lifetimeRemaining, m_phaseTimer
+  - bool m_detonated, m_finished
+  + Update(float dt) / Draw()
+  + IsFinished() / ConsumeDetonation(Vector2&)
+  + IsInsideBlast(Vector2) / BlastRadius() / WithinRadius(Vector2, float)
+  + Destroy() / ApplyBlastToPlayer(Player&) const
+}
+Game *-- Bomb : "1..* m_bombs"
+Bomb ..> Player : ApplyBlastToPlayer
+Bomb ..> BombPhase
+
+class ProjectileSkin {
+  - Texture2D m_texture
+  - int m_frameCount
+  - float m_forwardDeg
+  - bool m_ready
+  + bool Load(const char*, int, float)
+  + IsReady()
+  + Draw(Vector2, float, float, Color, float) const
+  + DrawOnce(Vector2, float, float, Color, float) const
+}
+Game *-- ProjectileSkin : "10 skins, m_projSkin*/m_impactSkin*"
+EnemyProjectile *-- ProjectileSkin : "non-owning ptr (m_skin/m_impactSkin)"
+ProjectileImpact *-- ProjectileSkin : "non-owning ptr"
+
+class ProjectileImpact {
+  - Vector2 m_position
+  - float m_timer
+  - const ProjectileSkin* m_skin
+  + Update(float dt) / Draw()
+  + IsFinished()
+}
+Game *-- ProjectileImpact : "1..* m_projImpacts"
+
+' ------------------------------------------------------------------
+' Enemies & boss (see 03-enemies.puml for detail)
+' ------------------------------------------------------------------
+class Enemy
+class EnemyInterceptor
+class EnemyBomber
+class Boss
+
+Game *-- Enemy : "3 named members (Fighter/Frigate/Torpedo)"
+Game *-- EnemyInterceptor : "3 named members (T2 forms)"
+Game *-- EnemyBomber : "m_bomber, m_bomber2"
+Game *-- Boss : "m_boss (Final Round)"
+Game o-- "1..*" W3EnemySlot : "rosters m_w3/m_w4/m_w5/m_bossRoster"
+
+class W3EnemySlot {
+  - int type, form, miniWave, group, state
+  - float spawnDelay, respawnTimer
+  - bool counted
+  - std::unique_ptr<Enemy> t1
+  - std::unique_ptr<EnemyInterceptor> t2
+}
+W3EnemySlot *-- Enemy : "unique_ptr ownership"
+W3EnemySlot *-- EnemyInterceptor : "unique_ptr ownership"
+Boss ..> BossVolleyKind
+
+' ------------------------------------------------------------------
+' Pickups / world entities
+' ------------------------------------------------------------------
+class Asteroid {
+  - Vector2 position, velocity
+  - float rotation, rotationSpeed, collisionRadius, health
+  - AsteroidSizeClass sizeClass
+  - bool isMeteor, m_contactSoundLatch
+  + Update(float dt) / Draw() const
+  + TakeDamage(float) / IsDestroyed()
+  + Touches(Vector2, float) / DistanceTo(Vector2)
+  + static RadiusForClass(AsteroidSizeClass)
+}
+Game *-- Asteroid : "1..* m_asteroids"
+Asteroid ..> AsteroidSizeClass
+
+class HealingStone {
+  - Vector2 position
+  - float lifetimeRemaining, animTimer
+  + Update(float) / Draw() const
+  + IsExpired() / Overlaps(Vector2, float)
+}
+Game *-- HealingStone : "1..* m_healingStones"
+
+class Wave4Stone {
+  - Vector2 position
+  - Wave4StoneKind kind
+  - float lifetimeRemaining, animTimer
+  + Update(float) / Draw() const
+  + IsExpired() / Overlaps(Vector2, float)
+}
+Game *-- Wave4Stone : "1..* m_w4Stones"
+Wave4Stone ..> Wave4StoneKind
+
+class MagnetStone {
+  - Vector2 position
+  - float lifetimeRemaining, animTimer
+  + Update(float) / Draw() const
+  + IsExpired() / Overlaps(Vector2, float)
+}
+Game *-- MagnetStone : "1..* m_magnetStones (<=1 live)"
+
+class TeleportGalaxy {
+  - Vector2 position
+  - float animTimer
+  + Update(float)
+  + Overlaps(Vector2, float)
+}
+Game *-- TeleportGalaxy : "<=1 live, single-use"
+
+' ------------------------------------------------------------------
+' Screen overlays (composition — own artwork/input, report Action)
+' ------------------------------------------------------------------
+class MainMenu {
+  - Texture2D m_background, m_sheet
+  - int m_selection
+  - Phase m_phase
+  - std::vector<ShootingStar> m_stars
+  - OptionsPanel m_options
+  - ScorePanel m_score
+  + Action Update(float dt) / void Draw() const
+}
+Game *-- MainMenu
+MainMenu *-- OptionsPanel
+MainMenu *-- ScorePanel
+
+class PauseMenu {
+  - Texture2D m_sheet
+  - int m_selection
+  - Panel m_panel
+  - OptionsPanel m_options
+  + Action Update(float dt) / void Draw() const
+  + bool HandlesEscapeKey() const
+}
+Game *-- PauseMenu
+PauseMenu *-- OptionsPanel
+
+class OptionsPanel {
+  - int m_optMusic, m_optSfx
+  - int m_volDrag
+  + void Open() / Result Update() / void Draw() const
+}
+OptionsPanel ..> GameSettings : "reads/commits applied settings"
+
+class ScorePanel {
+  - HighScore m_record
+  - Texture2D m_sheet
+  + void Open() / Result Update() / void Draw() const
+}
+ScorePanel *-- HighScore : "owning snapshot, reloaded on Open"
+
+class GameOverMenu {
+  - Texture2D m_sheet
+  + void Open(int score, int timeSeconds)
+  + Action Update() / void Draw() const
+}
+Game *-- GameOverMenu
+
+class VictoryMenu {
+  - Texture2D m_sheet
+  + void Open(int score, int timeSeconds)
+  + Action Update() / void Draw() const
+}
+Game *-- VictoryMenu
+
+class RedeemScreen {
+  - Texture2D m_sheet
+  - std::vector<int> m_cards, m_lastCards
+  + void Open(int completedWave)
+  + void Update(float dt) / void Draw() const
+  + bool IsOpen() const
+}
+Game *-- RedeemScreen
+
+' ------------------------------------------------------------------
+' Shared services / namespaces
+' ------------------------------------------------------------------
+class UnlockProgress {
+  - uint32_t m_unlockedMask
+  + void Unlock(SessionReward)
+  + bool IsUnlocked(SessionReward) const
+  + void ResetSession()
+}
+Game *-- UnlockProgress
+UnlockProgress ..> SessionReward
+
+class HighScore {
+  + HighScore()
+  + bool SubmitRun(int score, float timeSeconds)
+  + int m_bestScore
+  + float m_bestTime
+  + bool m_hasRecord
+}
+Game *-- HighScore
+
+class MusicDirector {
+  - Music m_menu, m_gameplay
+  - MusicTrack m_track
+  - float m_menuLevel, m_gameplayLevel
+  + void SetTrack(MusicTrack)
+  + void Update(float dt)
+}
+Game *-- MusicDirector
+MusicDirector ..> GameSettings : "scales by musicVolume"
+MusicDirector ..> MusicTrack
+
+class GameSettings {
+  + float musicVolume = 1.0
+  + float sfxVolume = 1.0
+}
+note right of GameSettings
+  Free functions (GameSettings.cpp):
+  GetGameSettings() -> GameSettings& (lazy singleton),
+  SetSfxVolume(const Sound&, float), PlaySfx(const Sound&).
+  Session-only — nothing persisted to disk.
+end note
+
+class AssetLoader << (namespace) >> {
+  + {static} std::string ResolvePath(const std::string& relPath)
+  + {static} Texture2D TryLoadTexture(const std::string& relPath)
+  + {static} Sound TryLoadSound(const std::string& relPath)
+  + {static} Music TryLoadMusic(const std::string& relPath)
+}
+AssetLoader ..> Game : "asset-path resolution used across all loaders"
+AssetLoader ..> Player : "hull/engine/shield textures"
+AssetLoader ..> SpaceBackground : "backdrop textures"
+
+struct UiKit {
+  + Texture2D panel, inset, slot, focusFrame, barFill
+  + Sound uiClick
+  + Texture2D fontPage
+}
+UiKit ..> Game : "HUD bars, panels, weapon slots"
+UiKit ..> Player : "health/energy bars"
+UiKit ..> Boss : "HP bar + hit counter"
+note right of UiKit
+  Header-only RAII singleton: GetUiKit() + free draw helpers
+  (DrawUiPanel/DrawUiInset/DrawUiBar/DrawUiFocusFrame/
+  DrawUiNineSlice/DrawUiSprite/DrawUiSheetSprite,
+  PixelTextWidth/DrawPixelText, PlayUiClick) plus inline
+  hit-test helpers PointInPauseIcon / PointInWeaponSlots /
+  WeaponSlotIndexAt shared by Game and Player.
+end note
+
+class ChunkRand << (namespace) >> {
+  + {static} uint64_t Hash(int64_t cx, int64_t cy, uint64_t salt)
+  + {static} float Unit(uint64_t& state)
+  + {static} int Range(uint64_t& state, int n)
+}
+class GalaxyField << (namespace) >> {
+  + {static} bool TryGetGalaxy(int64_t cx, int64_t cy,
+                               float& outX, float& outY)
+  + {static} bool GalaxyCenterNear(float x, float y, float radius,
+                                   float& outX, float& outY)
+}
+ChunkRand <.. SpaceBackground : "deterministic per-chunk decor"
+GalaxyField <.. SpaceBackground : "procedural galaxy placement"
+GalaxyField <.. Game : "black-hole portal checks / spawn keep-outs"
+
+class SpaceBackground {
+  - Texture2D m_atmosphere, m_starLayer, m_nebula, m_planetSheet, m_galaxy
+  - std::vector<DecorElement> m_decor
+  - std::vector<Meteor> m_meteors
+  + void Update(float dt, const Camera2D&)
+  + void Draw(const Camera2D&) const
+  + void DrawGalaxyTravel(float cover) const
+  + void DrawGalaxySprite(Vector2, float) const
+}
+Game *-- SpaceBackground
+
+' ------------------------------------------------------------------
+' Legend / notes
+' ------------------------------------------------------------------
+note bottom of Game
+  Game is the composition root: it owns every gameplay object,
+  every screen overlay, the wave state machines, the FX pools, and
+  the projectile-skin registry. main.cpp only creates the window
+  and calls Init/Update/Draw.
+  Solid diamond = value composition (Game owns).
+  Dashed arrow = dependency/association (borrowed pointers, enums,
+  free-function services, or read-only access).
+end note
+@enduml

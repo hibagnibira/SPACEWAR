@@ -1,0 +1,316 @@
+@startuml SPACEWAR — Menus, UI & Audio
+' UI/menus/audio/assets subsystem. Source of truth: src/MainMenu.h,
+' PauseMenu.h, OptionsPanel.h, ScorePanel.h, RedeemScreen.h,
+' GameOverMenu.h, VictoryMenu.h, UiKit.*, MusicDirector.*,
+' GameSettings.*, HighScore.*, AssetLoader.h.
+' Nested C++ enums are shown as distinct top-level enums named
+' <Owner><Enum> to avoid collisions.
+
+skinparam shadowing false
+
+title SPACEWAR — Menus, UI, Audio & Assets
+
+' ==================================================================
+' Enums (nested C++ enums shown top-level)
+' ==================================================================
+enum MainMenuAction {
+  None
+  StartGame
+  QuitGame
+}
+enum MainMenuPanel {
+  None
+  Options
+  Score
+}
+enum MainMenuPhase {
+  Menu
+  FadeOut
+}
+enum PauseMenuAction {
+  None
+  Resume
+  QuitToMenu
+}
+enum PauseMenuPanel {
+  None
+  Options
+  Confirm
+}
+enum PauseMenuMessage {
+  Pause
+  Victory
+  GameOver
+}
+enum OptionsPanelResult {
+  None
+  Closed
+}
+enum OptionsCategory {
+  Audio
+  Controls
+}
+enum ScorePanelResult {
+  None
+  Closed
+}
+enum RedeemAnim {
+  Closed
+  Enter
+  Hold
+  Exit
+}
+enum RedeemPanel {
+  Cards
+  Info
+}
+enum GameOverAction {
+  None
+  QuitToMenu
+  Quit
+}
+enum VictoryAction {
+  None
+  QuitToMenu
+  Quit
+}
+enum MusicTrack {
+  None
+  Menu
+  Gameplay
+}
+
+' ==================================================================
+' Screen overlays owned by Game (each reports an Action/Result)
+' ==================================================================
+class MainMenu {
+  - Texture2D m_background, m_sheet
+  - bool      m_ready
+  - int       m_selection
+  - MainMenuPanel m_panel
+  - MainMenuPhase m_phase
+  - float     m_fadeTimer
+  - Vector2   m_lastMousePos
+  - std::vector<ShootingStar> m_stars
+  - float     m_spawnTimer
+  - Vector2   m_lastSpawnPos
+  - OptionsPanel m_options
+  - ScorePanel   m_score
+  + MainMenu() / ~MainMenu()
+  + MainMenuAction Update(float dt)
+  + void   Draw() const
+  .. private ..
+  + void LoadAssets() / MainMenuAction Activate(int index)
+  + void UpdateStars(float dt) / SpawnStar() / DrawStars() const
+}
+MainMenu *-- OptionsPanel : "OPTIONS tab"
+MainMenu *-- ScorePanel   : "SCORE tab"
+MainMenu ..> MainMenuAction
+MainMenu ..> MainMenuPanel
+MainMenu ..> MainMenuPhase
+
+class PauseMenu {
+  - Texture2D m_sheet
+  - bool      m_ready
+  - int       m_selection
+  - PauseMenuPanel m_panel
+  - PauseMenuMessage m_message
+  - int       m_confirmSelection
+  - Vector2   m_lastMousePos
+  - OptionsPanel m_options
+  + PauseMenu() / ~PauseMenu()
+  + void Open(PauseMenuMessage message = Pause)
+  + PauseMenuAction Update(float dt)
+  + void   Draw() const
+  + bool HandlesEscapeKey() const
+  .. private ..
+  + void LoadAssets() / PauseMenuAction Activate(int index)
+}
+PauseMenu *-- OptionsPanel : "same shared panel as MainMenu"
+PauseMenu ..> PauseMenuAction
+PauseMenu ..> PauseMenuPanel
+PauseMenu ..> PauseMenuMessage
+
+class OptionsPanel {
+  - OptionsCategory m_optCategory
+  - int   m_optMusic, m_optSfx
+  - int   m_volDrag
+  + void Open()
+  + OptionsPanelResult Update()
+  + void Draw() const
+  .. private ..
+  + void InitPending()
+  + OptionsPanelResult UpdateContent(...) const
+  + void DrawContent(...) const
+}
+OptionsPanel ..> GameSettings : "commits pending -> applied volumes"
+OptionsPanel ..> OptionsPanelResult
+OptionsPanel ..> OptionsCategory
+
+class ScorePanel {
+  - HighScore  m_record
+  - Texture2D  m_sheet
+  + ScorePanel() / ~ScorePanel()
+  + void Open()
+  + ScorePanelResult Update()
+  + void Draw() const
+  .. private ..
+  + void LoadAssets()
+}
+ScorePanel *-- HighScore : "read-only persistent record"
+ScorePanel ..> UiKit : "DrawUiSheetSprite plates/buttons"
+ScorePanel ..> ScorePanelResult
+
+class RedeemScreen {
+  - Texture2D m_sheet
+  - bool      m_ready
+  - RedeemAnim  m_anim
+  - float     m_animTimer
+  - RedeemPanel m_panel
+  - std::vector<int> m_cards
+  - int        m_hoverCard, m_infoCard
+  - std::vector<int> m_lastCards
+  - float      m_reopenCooldown
+  + RedeemScreen() / ~RedeemScreen()
+  + void Open(int completedWave)
+  + void Update(float dt)
+  + void Draw() const
+  + bool IsOpen() const
+  .. private ..
+  + void LoadAssets() / DrawInfoPanel(...) const
+}
+RedeemScreen ..> Game : "Game freezes gameplay while IsOpen()"
+RedeemScreen ..> RedeemAnim
+RedeemScreen ..> RedeemPanel
+
+class GameOverMenu {
+  - Texture2D m_sheet
+  - bool      m_ready
+  - int       m_score, m_timeSeconds
+  - int       m_selection
+  + GameOverMenu() / ~GameOverMenu()
+  + void Open(int finalScore, int finalTimeSeconds)
+  + GameOverAction Update()
+  + void Draw() const
+}
+class VictoryMenu {
+  - Texture2D m_sheet
+  - bool      m_ready
+  - int       m_score, m_timeSeconds
+  - int       m_selection
+  + VictoryMenu() / ~VictoryMenu()
+  + void Open(int finalScore, int finalTimeSeconds)
+  + VictoryAction Update()
+  + void Draw() const
+}
+Game *-- MainMenu : "m_mainMenu"
+Game *-- PauseMenu : "m_pauseMenu"
+Game *-- RedeemScreen : "m_redeem"
+Game *-- GameOverMenu : "m_gameOverMenu"
+Game *-- VictoryMenu : "m_victoryMenu"
+GameOverMenu ..> GameOverAction
+VictoryMenu ..> VictoryAction
+
+' ==================================================================
+' Shared UI kit (RAII singleton + free helpers)
+' ==================================================================
+class UiKit {
+  + Texture2D panel, inset, slot, focusFrame, separatorH
+  + Texture2D barFill, barFillHp, barFillXp
+  + Texture2D shieldIcon, iconAlert, iconVoltage, iconChip, iconCell
+  + Texture2D buttonNormal, buttonHover, buttonPressed
+  + Sound     uiClick
+  + Texture2D fontPage
+  + std::unordered_map<int, Glyph> glyphs
+  + int lineHeight
+}
+UiKit ..> Game : "HUD bars, panels, weapon slots, pause icon"
+UiKit ..> Player : "DrawHealthBar / DrawEnergyBar"
+UiKit ..> Boss : "DrawHealthBar / DrawHitCounter"
+UiKit ..> PauseMenu : "confirm-dialog kit buttons"
+UiKit ..> ScorePanel : "panel plates"
+UiKit ..> OptionsPanel : "panel/inset/focus frame"
+note right of UiKit
+  Header-only RAII singleton: GetUiKit() plus free helpers
+  DrawUiPanel / DrawUiInset / DrawUiBar / DrawUiFocusFrame /
+  DrawUiNineSlice / DrawUiSprite / DrawUiSheetSprite /
+  PixelTextWidth / DrawPixelText / PlayUiClick.
+  Nested struct Glyph { x, y, w, h, xoff, yoff, xadv }.
+  Inline hit-test helpers PAUSE_ICON_*, WEAPON_SLOT_*,
+  PointInPauseIcon, PointInWeaponSlots, WeaponSlotIndexAt are
+  shared by Game (hit-test/draw) and Player (click suppression).
+end note
+
+' ==================================================================
+' Persistent record + session settings + audio director
+' ==================================================================
+class HighScore {
+  - static constexpr const char* SAVE_FILE = "highscore.txt"
+  + HighScore()
+  + bool SubmitRun(int score, float timeSeconds)
+  + int   m_bestScore
+  + float m_bestTime
+  + bool  m_hasRecord
+}
+Game *-- HighScore : "m_highScore — SubmitRun at run end"
+
+class GameSettings {
+  + float musicVolume = 1.0f
+  + float sfxVolume   = 1.0f
+}
+note right of GameSettings
+  Session-only settings — nothing persisted to disk.
+  Free functions (GameSettings.cpp): GetGameSettings() ->
+  GameSettings& (lazy singleton), SetSfxVolume(const Sound&, float),
+  PlaySfx(const Sound&). OptionsPanel commits pending slider
+  values here; MusicDirector and Player audio scale by them.
+end note
+
+class MusicDirector {
+  - Music m_menu, m_gameplay
+  - bool  m_menuReady, m_gameplayReady
+  - MusicTrack m_track
+  - float m_menuLevel, m_gameplayLevel
+  - bool  m_menuPlaying, m_gameplayPlaying
+  + MusicDirector() / ~MusicDirector()
+  + void SetTrack(MusicTrack track)
+  + void Update(float dt)
+}
+Game *-- MusicDirector : "m_music — SetTrack once per frame"
+MusicDirector ..> GameSettings : "GetGameSettings().musicVolume"
+MusicDirector ..> MusicTrack
+
+' ==================================================================
+' Asset loading helper (header-only namespace)
+' ==================================================================
+class AssetLoader << (namespace) >> {
+  + {static} std::string ResolvePath(const std::string& relPath)
+  + {static} Texture2D TryLoadTexture(const std::string& relPath)
+  + {static} bool      TryLoadTexture(const std::string&, Texture2D& out)
+  + {static} Sound     TryLoadSound(const std::string& relPath)
+  + {static} Music     TryLoadMusic(const std::string& relPath)
+}
+AssetLoader ..> MainMenu : "menu sheets/background"
+AssetLoader ..> PauseMenu : "pause sheet"
+AssetLoader ..> ScorePanel : "score sheet"
+AssetLoader ..> RedeemScreen : "redeem sheet"
+AssetLoader ..> GameOverMenu : "game over sheet"
+AssetLoader ..> VictoryMenu : "victory sheet"
+AssetLoader ..> MusicDirector : "menu/gameplay music"
+AssetLoader ..> Game : "storyline/life-states textures, boss strips"
+AssetLoader ..> Player : "hull/flame/shield/weapon textures, SFX"
+AssetLoader ..> Boss : "hull/shield/death strips"
+AssetLoader ..> SpaceBackground : "backdrop textures"
+AssetLoader ..> ProjectileSkin : "flight/impact strips"
+AssetLoader ..> Bomb : "Light Bomb particle textures"
+
+' ==================================================================
+' Storyline intro (Game-owned, no class)
+' ==================================================================
+note bottom of MainMenu
+  Storyline: STORYLINE_LINES[] (10 commander lines, Game.h) —
+  Game::UpdateStoryline typewriter + click advance,
+  FinishStoryline arms Wave-1 fade. m_storyline texture drawn
+  by Game::DrawStoryline. Only armed by Main Menu START.
+end note
+@enduml

@@ -1,0 +1,272 @@
+@startuml SPACEWAR — Enemies, Boss & Steering
+' Enemy subsystem: Type 1 Enemy, Type 2 EnemyInterceptor,
+' Type 3 EnemyBomber, Final Round Boss, shared steering/visual
+' components. Source of truth: src/Enemy*.h/.cpp, Boss.h/.cpp,
+' FollowSteering.*, Bomb.h, EnemyProjectile.h.
+
+skinparam shadowing false
+
+title SPACEWAR — Enemies, Boss & Projectiles
+
+' ==================================================================
+' Shared components
+' ==================================================================
+class FollowSteering {
+  - Vector2 m_velocity
+  - Vector2 m_playerDir
+  - bool    m_hasPlayerDir, m_playerMoving
+  + FollowSteering()
+  + Vector2 Steer(float dt, Vector2 enemyPos, Vector2 playerPos,
+                  Vector2 playerVel, Vector2 fallbackDir,
+                  float lateralOffset, float maxSpeed,
+                  float worldHalfW, float worldHalfH, float radius,
+                  float speedCeiling = FOLLOW_SPEED_CEILING)
+  + void Reset()
+}
+note right of FollowSteering
+  Anchor = playerPos - playerDir * FOLLOW_DISTANCE(150)
+  + perpendicular * lane. Smoothed velocity; hysteresis on
+  player direction; acceleration 700 / deceleration 900 px/s^2;
+  speed ceiling 650 (wave cap 260).
+end note
+
+class EnemyShipVisual {
+  - Texture2D m_hull, m_engine, m_podTexture
+  - int       m_engineFrames
+  - bool      m_ready
+  - std::vector<Vector2> m_podOffsets
+  - float     m_podExtension
+  + ~EnemyShipVisual()
+  + void Load(const char* hullPath, const char* enginePath)
+  + bool LoadPods(const char* relativePath, const Vector2* offsets, int count)
+  + void SetPodExtension(float extension01)
+  + bool IsReady() const
+  + void Draw(Vector2 center, float angleRad, float drawSize,
+              Color tint = WHITE) const
+}
+
+' ==================================================================
+' Type 1 — Enemy (three forms, one class)
+' ==================================================================
+class Enemy {
+  - Vector2 position, m_destination
+  - float   radius, m_health, m_fireTimer
+  - bool    m_isChasing, m_destroyed, m_shotRequested
+  - Vector2 m_shotAimPoint, m_facing
+  - float   m_followLane
+  - int     m_shotCount, m_visualVariant, m_waveLevel
+  - EnemyShipVisual m_visual
+  - FollowSteering m_follow
+  - float   m_hitFlashTimer
+  - Color   m_hitFlashColor
+  + Enemy(Vector2 spawnPos, float size = 20, float followLane = 0,
+          int variant = 0)
+  + void Update(float dt, Vector2 playerPos, Vector2 playerFacing,
+                Vector2 playerVelocity, const Camera2D& camera,
+                float worldWidth, float worldHeight,
+                bool playerAccelerating, bool playerDead,
+                Vector2 otherEnemyPos, bool otherEnemyActive)
+  + void Draw() const
+  + bool  Touches(Vector2, float) const
+  + float DistanceTo(Vector2) const
+  + void TakeDamage(float) / Destroy() / bool IsDestroyed()
+  + void NotifyHit() / UseWhiteHitFlash()
+  + void ResetTo(Vector2) / RespawnAt(Vector2)
+  + void SetVisualVariant(int) / SetWaveBehavior(int)
+  .. private ..
+  + void PickNewDestination(float minX, float minY, float maxX, float maxY)
+  + void LoadVisuals(int variant)
+  + Vector2 ComputeShotAimPoint(Vector2 playerPos,
+                                Vector2 playerVelocity) const
+}
+note bottom of Enemy
+  Shared contract across Enemy / EnemyInterceptor / EnemyBomber:
+  - m_isChasing latches once the enemy enters the camera view.
+  - m_shotRequested + m_shotAimPoint: one-frame flags — Game drains
+    them and spawns the EnemyProjectile (enemies never own shots).
+  - TakeDamage(float) is the player-damage path (zeroes health);
+    Destroy() marks m_destroyed WITHOUT touching m_health so ram/
+    collision kills preserve accumulated player damage across respawn.
+  - NotifyHit() arms a white sprite flash (ENEMY_HIT_FLASH_DURATION=0.15).
+  - ResetTo / RespawnAt reposition; SetWaveBehavior(int) configures
+    per-wave pacing; SetVisualVariant(int) swaps the hull/engine skin.
+  - Touches / DistanceTo are the collision queries Game uses — no
+    position getters (friend class Game instead).
+  Forms: variant 0 Fighter, 1 Frigate, 2 Torpedo Ship.
+  All share FollowSteering pursuit; identity = projectile,
+  cadence, burst, visuals. Predictive aim cycle:
+  ENEMY1_PREDICT_CYCLE=2 / IN_CYCLE=1.
+end note
+
+' ==================================================================
+' Type 2 — EnemyInterceptor (Nairan forms)
+' ==================================================================
+class EnemyInterceptor {
+  - Vector2 position, m_destination
+  - float   radius, m_health, m_fireTimer
+  - bool    m_isChasing, m_destroyed, m_shotRequested
+  - Vector2 m_shotAimPoint, m_facing
+  - float   m_followLane
+  - int     m_shotCount, m_visualVariant, m_waveLevel
+  - EnemyShipVisual m_visual
+  - FollowSteering m_follow
+  - float   m_hitFlashTimer
+  - Color   m_hitFlashColor
+  + EnemyInterceptor(Vector2 spawnPos, float size = 20,
+                     float followLane = 0, int variant = 0)
+  + void Update(float dt, Vector2 playerPos, Vector2 playerFacing,
+                Vector2 playerVelocity, const Camera2D& camera,
+                float worldWidth, float worldHeight,
+                bool playerAccelerating, bool playerDead,
+                Vector2 otherEnemyPos, bool otherEnemyActive)
+  + void Draw() const
+  + bool  Touches(Vector2, float) const
+  + float DistanceTo(Vector2) const
+  + void TakeDamage(float) / Destroy() / bool IsDestroyed()
+  + void NotifyHit() / UseWhiteHitFlash()
+  + void ResetTo(Vector2) / RespawnAt(Vector2)
+  + void SetVisualVariant(int) / SetWaveBehavior(int)
+  .. private ..
+  + void PickNewDestination(float minX, float minY, float maxX, float maxY)
+  + void LoadVisuals(int variant)
+}
+' Forms: variant 0 Torpedo Ship, 1 Frigate, 2 Fighter.
+' Same shared FollowSteering pursuit as Type 1; differs in
+' projectile type, fire cadence (Frigate burst 0.9s,
+' Fighter single 0.5s, base 0.55s), and visuals.
+
+' ==================================================================
+' Type 3 — EnemyBomber (Nautolan)
+' ==================================================================
+class EnemyBomber {
+  - Vector2 position, m_destination
+  - float   radius, m_health, m_attackTimer
+  - bool    m_destroyed, m_bombRequested
+  - Vector2 m_facing, m_avoidSmooth, m_heading, m_homePos
+  - int     m_visualVariant, m_waveLevel
+  - int     m_seqLaunched
+  - float   m_seqTimer
+  - EnemyShipVisual m_visual
+  - float   m_hitFlashTimer
+  - Color   m_hitFlashColor
+  + EnemyBomber(Vector2 spawnPos, float size = 22)
+  + void Update(float dt, Vector2 playerPos, const Camera2D& camera,
+                float worldWidth, float worldHeight, bool playerDead,
+                Vector2 avoidDir)
+  + void Draw() const
+  + bool  Touches(Vector2, float) const
+  + float DistanceTo(Vector2) const
+  + void TakeDamage(float) / Destroy() / bool IsDestroyed()
+  + void NotifyHit() / UseWhiteHitFlash()
+  + void ResetTo(Vector2) / RespawnAt(Vector2)
+  + void DelayNextAttack(float seconds)
+  + void SetVisualVariant(int) / SetWaveBehavior(int)
+  .. private ..
+  + void LoadVisuals(int variant)
+  + void PickNewDestination(float minX, float minY, float maxX, float maxY)
+}
+' Player-independent wanderer around m_homePos (or camera view +
+' margin in wave mode). m_bombRequested is the one-frame launch flag
+' Game turns into a Bomb. m_waveLevel: 0 sandbox, 1 W1, 2 W2,
+' 3 W3-env, 4 W3-targeted, 5 W4/W5 tactical, 9 Final Round.
+
+' ==================================================================
+' Boss — Final Round Dreadnought
+' ==================================================================
+enum BossVolleyKind {
+  PulseBurst
+  Ring
+}
+class BossVolley {
+  + BossVolleyKind kind
+  + float baseAngle, arcRadians, speed
+  + int count
+}
+class Boss {
+  + Vector2 m_position
+  + float   m_health, m_maxHealth
+  + int     m_hitCounter
+  - EnemyShipVisual m_visual
+  - Texture2D m_shieldTexture
+  - int   m_shieldFrames
+  - Texture2D m_deathTexture
+  - int   m_deathFrames
+  - Vector2 m_hoverTarget
+  - float   m_introTimer, m_combatTimer
+  - bool    m_inCombat, m_dying
+  - float   m_deathTimer
+  - float   m_attackTimer, m_attackIndex
+  - std::vector<BossVolley> m_volleyQueue
+  - float   m_shieldPoints
+  - bool    m_shieldActive
+  - float   m_vulnTimer, m_vulnDuration
+  - float   m_shieldHitFlash
+  - float   m_zonePush
+  - float   m_hitFlashTimer
+  + Boss() / ~Boss()
+  + void Init(Vector2 hoverTarget)
+  + void UpdateIntro(float dt, Vector2 playerPos)
+  + void UpdateCombat(float dt, Vector2 playerPos)
+  + void UpdateDeath(float dt)
+  + bool TryGetVolley(BossVolley& out)
+  + void TakeDamage(float shieldDamage, float hullDamage)
+  + void ResolvePlayerContact(Vector2& playerPos, float shipRadius) const
+  + bool ShieldUp() / IsDying() / IsAlive() / HealthFraction()
+  + void Draw() / DrawShield() / DrawDeath()
+  + void DrawHealthBar(int screenWidth) const
+  + void DrawHitCounter(int screenWidth, int screenHeight) const
+}
+note right of Boss
+  MAX_HEALTH=2000, SHIELD_MAX_POINTS=100.
+  Shield absorbs ALL damage while up; depletion opens a
+  vulnerable window scaled by HP fraction
+  (30/25/20/15s at >=75/50/25/<25%).
+  Volleys (PulseBurst fan / Ring) are queued — Game drains
+  them via TryGetVolley and spawns EnemyProjectile itself.
+  ResolvePlayerContact only pushes out; Game applies damage.
+  Not frozen by Time Slow.
+end note
+
+' ==================================================================
+' Relationships
+' ==================================================================
+Enemy *-- FollowSteering : "composition m_follow"
+EnemyInterceptor *-- FollowSteering : "composition m_follow"
+Enemy *-- EnemyShipVisual : "composition m_visual"
+EnemyInterceptor *-- EnemyShipVisual : "composition m_visual"
+EnemyBomber *-- EnemyShipVisual : "composition m_visual"
+Boss *-- EnemyShipVisual : "composition m_visual"
+Boss *-- BossVolley : "1..* m_volleyQueue (value objects)"
+Boss ..> BossVolleyKind
+
+Enemy ..> FollowSteering : Steer() each Update
+EnemyInterceptor ..> FollowSteering : Steer() each Update
+Enemy ..> EnemyShipVisual : Load/Draw
+EnemyInterceptor ..> EnemyShipVisual : Load/Draw
+EnemyBomber ..> EnemyShipVisual : Load/Draw
+Boss ..> EnemyShipVisual : Load/Draw
+
+Game ..> Enemy : "owns 3 named + W3EnemySlot unique_ptrs"
+Game ..> EnemyInterceptor : "owns 3 named + W3EnemySlot unique_ptrs"
+Game ..> EnemyBomber : "owns m_bomber, m_bomber2"
+Game ..> Boss : "owns m_boss"
+Game ..> EnemyProjectile : "spawns via FireEnemyProjectile / FireInterceptorProjectile / volleys"
+Game ..> Bomb : "spawns on m_bombRequested"
+Enemy ..> EnemyProjectile : "indirect — flags shots, Game spawns"
+EnemyInterceptor ..> EnemyProjectile : "indirect — flags shots, Game spawns"
+EnemyBomber ..> Bomb : "indirect — m_bombRequested, Game spawns"
+Boss ..> EnemyProjectile : "indirect — Volley drained by Game"
+
+' ==================================================================
+' Wave-level pacing notes
+' ==================================================================
+note bottom of EnemyBomber
+  Per-wave pacing lives in m_waveLevel + the *MULT constants:
+  T1/T2 levels 0=normal, 1=Wave-1 easy (WAVE_EASY/WAVE2_EASY: 2x
+  fire, 0.75-0.7x speed), 2=Wave-2 (1.3x fire, 0.9x speed),
+  6=W4 (0.9x speed), 7=W5 (0.95x speed + jittered lead aim),
+  8..13=Final Round mini-waves 1-6 (BOSS_T_* step scaling).
+  Bombers: 1=W1 6s, 2=W2 5s, 3=W3 env 4s, 4=W3 tgt 3-bomb seq/6s,
+  5=W4/W5 tactical 2-3s random A/B targeting, 9=Final Round 0.8s.
+end note
+@enduml

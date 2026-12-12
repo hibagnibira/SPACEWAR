@@ -1,0 +1,303 @@
+@startuml SPACEWAR — Player & Combat
+' Player subsystem: Player, weapons, shields, projectiles, abilities.
+' Source of truth: src/Player.h, Bullet.h, EnemyProjectile.h,
+' ProjectileSkin.h, ProjectileImpact.h, Bomb.h, UnlockProgress.h.
+
+skinparam shadowing false
+
+title SPACEWAR — Player, Weapons, Shields & Abilities
+
+' ==================================================================
+' Enums (nested C++ enums shown top-level)
+' ==================================================================
+enum PlayerWeaponType {
+  None = -1
+  AutoCannon
+  BigSpaceGun
+  Rocket
+  Zapper
+}
+enum PlayerShieldKind {
+  None
+  Stone
+  Directional
+  Boost
+}
+enum BombPhase {
+  Flight
+  Charge
+  Burst
+}
+enum SessionReward {
+  Weapon5
+  AccelerationBar
+  DamageStones
+  EnergyWave
+  TimeSlow
+  OrbitSplash
+  TeleportGalaxy
+  MagnetStone
+}
+
+' ==================================================================
+' Player
+' ==================================================================
+class Player {
+  ' ---- transform & physics ----
+  - Vector2 m_position
+  - Vector2 m_velocity
+  - float   m_rotation
+  - float   m_acceleration, m_maxSpeed, m_drag, m_speedCap
+  - float   m_worldWidth, m_worldHeight
+  - bool    m_isThrustingForward, m_isAgainstBoundary
+  - bool    m_isAccelerating, m_energy
+  - Vector2 m_spawnPosition
+  ' ---- input ----
+  - double m_lastClickTime
+  - bool   m_shootingTogglePending
+  - bool   m_isShooting, m_orbitSplashMode, m_orbitSplashGuard
+  - float  m_fireTimer, m_burstTimer
+  - bool   m_shotRequested
+  - int    m_shotBarrel, m_burstBarrel
+  ' ---- health / death ----
+  - float  m_health
+  - bool   m_isDead
+  - float  m_invulnerabilityTimer, m_damageFlashTimer
+  - float  m_criticalFXTimer, m_criticalSlowFactor
+  - Texture2D m_hullTextures[4]
+  ' ---- shields ----
+  - Texture2D m_shieldRound, m_shieldInvincibility
+  - Texture2D m_shieldFront, m_shieldFrontSide
+  - ShieldAnim m_stoneOuterAnim, m_stoneInnerAnim
+  - ShieldAnim m_boostAnim, m_dirAnim
+  - float m_stoneShieldFade, m_boostShieldFade, m_dirShieldFade
+  - float m_stoneShieldTimer, m_stoneHealPool, m_stoneHealRate
+  - float m_directionalShieldTimer, m_directionalCooldown
+  - bool  m_eShieldUnlocked
+  ' ---- weapons ----
+  - PlayerWeaponType m_weapon
+  - Texture2D m_weaponTextures[4]
+  - Texture2D m_projectileTextures[4]
+  - Sound   m_weaponSounds[4]
+  - int   m_weaponFrame
+  - float m_weaponTimer
+  - bool  m_weaponFiring
+  - int   m_weaponSelectAnimSlot
+  - double m_weaponSelectAnimTime
+  - bool  m_weapon2Allowed, m_weapon6Allowed
+  ' ---- engine flame animation ----
+  - Texture2D m_flameNormal, m_flameSpinUp, m_flameBoost
+  - int   m_flameFrame, m_flameMode
+  - float m_flameTimer
+  ' ---- FX pools ----
+  - ExplosionParticle m_explosion[56]
+  - int   m_explosionCount
+  - float m_explosionFlashTimer, m_shockwaveTimer, m_shockwaveAge
+  - RespawnParticle m_respawnParticles[24]
+  - int   m_respawnParticleCount
+  - float m_respawnTimer, m_respawnFlashTimer, m_respawnRingAge
+  ' ---- audio ----
+  - Sound m_accelerationSound, m_boostShieldSound, m_dirShieldSound
+  - Sound m_shieldsEndingSound, m_boostEndingSound, m_shieldImpactSound
+  - Sound m_healingShieldSound, m_healthChargeSound, m_healingStoneSound
+  - Sound m_playerDamageSound, m_explosionSound1, m_explosionSound2
+  - Sound m_respawnSound
+  - Music m_engineMusic, m_alarmMusic, m_heartbeatMusic
+  - bool  m_enginePlaying, m_criticalAudioActive
+  - bool  m_boostAudioActive, m_anyShieldWasActive
+  ' ---- session unlocks ----
+  - const UnlockProgress* m_sessionUnlocks
+
+  + Player(Vector2 startPos, float worldW, float worldH,
+          const UnlockProgress* sessionUnlocks)
+  + ~Player()
+  + void Update(float dt, const Camera2D& camera)
+  + void Draw() const
+  + void DrawHealthBar() const / DrawEnergyBar() const
+  + void DrawCriticalHealthFX() const
+  + void TakeDamage(float damageAmount)
+  + void Heal(float healAmount)
+  + void Respawn(const Camera2D& camera)
+  + void SelectWeapon(int slotIndex)
+  + int  MuzzleWorldPositions(Vector2* out, int maxCount) const
+  + void ActivateStoneShield(float healAmount)
+  + void UnlockDirectionalShield()
+  + void SetWeapon2Allowed(bool allowed)
+  + void SetWeapon6Allowed(bool allowed)
+  + void SetOrbitSplashMode(bool active)
+  + void SetOrbitSplashGuard(bool active)
+  + bool ShieldBlocksThreat(Vector2 threatTravelDir) const
+  + PlayerShieldKind IdentifyBlockingShield(Vector2 threatTravelDir) const
+  + bool DirectionShieldBlocks(Vector2 threatTravelDir) const
+  + void PlayShieldImpactSound()
+  + void PlayHealingStoneSounds()
+  .. private FX/audio helpers ..
+  + void UpdateShieldAnimations(float dt)
+  + void AdvanceShieldAnim(ShieldAnim&, const Texture2D&, float)
+  + void DrawShields() const
+  + void UpdateFlameAnimation(float dt)
+  + void UpdateShieldAnimations(float dt)
+  + void LoadAudio() / UnloadAudio()
+  + void SpawnExplosion() / UpdateExplosion(float) / DrawExplosion() const
+  + void ArmRespawnFX() / UpdateRespawnFX(float) / DrawRespawnFX() const
+  + float MaterializeAlpha() const
+  + bool IsCriticalHealth() const / float CriticalIntensity() const
+  + float EmergencyPulse() const
+  + bool AccelerationAllowed() const / Weapon5Allowed() const
+  + void RequestShot(int barrelIndex)
+  + void UpdateWeaponAnimation(float dt)
+  + void PlayWeaponFireSound()
+  + void PlayBoostStartSounds() / PlayBoostEndSound()
+  + void PlayPlayerDamageSound() / PlayDeathExplosionSounds()
+  + void PlayRespawnSound()
+}
+Player ..> PlayerWeaponType
+Player ..> PlayerShieldKind
+Player ..> UnlockProgress : non-owning query (m_sessionUnlocks)
+
+' ==================================================================
+' Projectiles
+' ==================================================================
+class Bullet {
+  - Vector2 position, velocity
+  - float   speed
+  - Vector2 spawnPosition
+  - float   lifetimeRemaining, distanceTraveled
+  - float   damage
+  - const Texture2D* sprite
+  - int     frame, frameCount
+  - float   frameTimer
+  - bool    m_flameTrail
+  - float   m_trailTimer, m_trailSeed
+  + Bullet(Vector2 spawnPos, Vector2 velocity,
+           const Texture2D* sprite, int frameCount, float damage,
+           bool flameTrail = false)
+  + void Update(float dt)
+  + void Draw() const
+  + bool IsExpired() const
+  + Rectangle GetBounds() const
+  + void Destroy()
+}
+
+class EnemyProjectile {
+  - Vector2 position, velocity
+  - float   speed
+  - Vector2 spawnPosition
+  - float   lifetimeRemaining, distanceTraveled
+  - Color   m_color
+  - float   m_damage
+  - const ProjectileSkin* m_skin
+  - const ProjectileSkin* m_impactSkin
+  - bool    m_bossShot
+  + EnemyProjectile(Vector2 spawnPos, Vector2 velocity, Color color,
+                    float damage, const ProjectileSkin* skin = nullptr,
+                    const ProjectileSkin* impactSkin = nullptr,
+                    bool bossShot = false)
+  + void Update(float dt, float worldW, float worldH)
+  + void Draw() const
+  + bool IsExpired() / void Destroy() / bool Touches(Vector2, float)
+  + void ApplyToPlayer(Player& player,
+                       PlayerShieldKind* blockedBy = nullptr) const
+  + Vector2 ContactPointOnShip(Vector2 shipCenter, float shipRadius) const
+  + bool IsBossShot() const
+}
+EnemyProjectile ..> Player : "ApplyToPlayer — damage via TakeDamage, shield kinds"
+EnemyProjectile ..> ProjectileSkin : "non-owning skin pointers"
+
+class ProjectileImpact {
+  - Vector2 m_position
+  - float   m_timer
+  - const ProjectileSkin* m_skin
+  + ProjectileImpact(Vector2 pos, const ProjectileSkin* skin)
+  + void Update(float dt) / void Draw() const
+  + bool IsFinished() const
+}
+
+class ProjectileSkin {
+  - Texture2D m_texture
+  - int   m_frameCount
+  - float m_forwardDeg
+  - bool  m_ready
+  + bool Load(const char* relPath, int frameCount, float forwardDeg = 0)
+  + bool IsReady() const
+  + void Draw(Vector2 center, float angleRad, float drawSize,
+              Color tint, float ageSeconds) const
+  + void DrawOnce(Vector2 center, float angleRad, float drawSize,
+                  Color tint, float progress01) const
+}
+ProjectileSkin *-- EnemyProjectile : "borrowed (m_skin)"
+ProjectileSkin *-- ProjectileImpact : "borrowed (m_skin)"
+ProjectileSkin *-- Bullet : "borrowed Texture2D sheet via Player"
+
+' ==================================================================
+' Bomb (Type-3 two-stage attack)
+' ==================================================================
+class Bomb {
+  - BombPhase m_phase
+  - Vector2 m_position, m_target, m_direction
+  - float   m_speed, m_lifetimeRemaining, m_phaseTimer
+  - float   m_chargeDuration, m_sizeScale, m_burstProgress
+  - float   m_airTime, m_age
+  - bool    m_detonated, m_finished
+  - bool    m_launchSoundPlayed, m_shimmerPlayed, m_warningSoundPlayed
+  + Bomb(Vector2 spawnPos, Vector2 targetPos, float speed = 300,
+         float airTime = -1, float chargeDuration = 0.7,
+         float sizeScale = 1)
+  + void Update(float dt)
+  + void Draw() const
+  + bool IsFinished() const
+  + bool ConsumeDetonation(Vector2& outBlastCenter)
+  + bool IsInsideBlast(Vector2 worldPos) const
+  + float BlastRadius() const
+  + bool WithinRadius(Vector2 worldPos, float radius) const
+  + void Destroy()
+  + void ApplyBlastToPlayer(Player& player) const
+  .. private ..
+  + void DrawChargingBomb(float grow) const
+  + void DrawBurst(float progress) const
+}
+Bomb ..> Player : "ApplyBlastToPlayer — directional shield check"
+Bomb ..> BombPhase
+
+' ==================================================================
+' Session unlock registry (meta progression)
+' ==================================================================
+class UnlockProgress {
+  - uint32_t m_unlockedMask
+  + UnlockProgress()
+  + void Unlock(SessionReward reward)
+  + bool IsUnlocked(SessionReward reward) const
+  + void ResetSession()
+}
+Player ..> UnlockProgress : "non-owning const ptr — gates Accel Bar, Weapon 5"
+Game ..> UnlockProgress : "owns m_unlocks; grants on wave completion"
+UnlockProgress ..> SessionReward
+
+' ==================================================================
+' Game-side ability state (drives Player + waves)
+' ==================================================================
+note right of Player
+  Game drives Player abilities per frame:
+  - Energy Wave (Q): m_energyWaveCharge (0..10), m_energyWaveFxTimer,
+    m_energyWaveCharging/ChargeRadius/Origin — radial clear + boss dmg
+  - Time Slow (T): m_timeSlowTimer (5s), m_timeSlowCooldown (20s);
+    RenderTexture2D m_timeSlowTarget + Shader m_timeSlowShader
+    (desaturation post-process), m_timeSlowZoom/Gray
+  - Orbit Splash (SPACE): m_orbitSplashTimer/Cooldown/FireTimer/Shot,
+    weapon handoff via m_orbitSplashPrevWeapon + Player::SetOrbitSplashMode
+  - Damage Boost: m_damageBoostTimer scales PLAYER_WEAPON_DAMAGE
+  See 01-architecture.puml for the owning Game members.
+end note
+
+' ==================================================================
+' Weapon tuning (compile-time constants — no class)
+' ==================================================================
+note bottom of Bullet
+  Tuning constants (Bullet.h / Player.h / Bomb.h):
+  BULLET_SPEED=900, BULLET_LIFETIME=3.0, BULLET_MAX_DISTANCE=3000,
+  BULLET_RADIUS=4, FIRE_INTERVAL=0.25, PLAYER_WEAPON_DAMAGE[4]={1,3,1,1},
+  INVULNERABILITY_DURATION=1.0, ORBIT_SPLASH_SPIN_SPEED=20 rad/s,
+  BOMB_SPEED=300, BOMB_EXPLOSION_RADIUS=90, BOMB_EXPLOSION_DAMAGE=20,
+  ENEMY_PROJ_RADIUS=4.5, ENEMY_PROJ_LIFETIME=2.5.
+end note
+@enduml
