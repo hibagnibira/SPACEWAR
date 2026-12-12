@@ -5,6 +5,7 @@
 //              and rendering logic are entirely self-contained.
 // ============================================================================
 #include "Player.h"
+#include "AssetLoader.h"
 #include "UnlockProgress.h"
 #include "UiKit.h"
 #include "GameSettings.h"
@@ -150,18 +151,11 @@ namespace
     // exhaust sprite so the flame begins at the engine and trails backward.
     constexpr Vector2 FLAME_ATTACH = { 24.0f, 26.0f };
 
-    // Mirrors SpaceBackground::LoadTextureSafe: try assets/ first, then the
-    // ../../assets/ fallback used when running from a build output directory.
+    // Asset paths are relative to assets/ — resolution (assets/ then
+    // ../../assets/) is shared via AssetLoader.h.
     Texture2D LoadPlayerTexture(const std::string& relativePath)
     {
-        const std::string rootPath = std::string("assets/") + relativePath;
-        if (FileExists(rootPath.c_str()))
-        {
-            return LoadTexture(rootPath.c_str());
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        return LoadTexture(debugPath.c_str());
+        return AssetLoader::TryLoadTexture(relativePath);
     }
 
     Texture2D LoadHullTexture(int index)
@@ -187,28 +181,12 @@ namespace
 
     Sound LoadPlayerSound(const char* fileName)
     {
-        const std::string relativePath = PlayerAudioPath(fileName);
-        const std::string rootPath = std::string("assets/") + relativePath;
-        if (FileExists(rootPath.c_str()))
-        {
-            return LoadSound(rootPath.c_str());
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        return LoadSound(debugPath.c_str());
+        return AssetLoader::TryLoadSound(PlayerAudioPath(fileName));
     }
 
     Music LoadPlayerMusic(const char* fileName)
     {
-        const std::string relativePath = PlayerAudioPath(fileName);
-        const std::string rootPath = std::string("assets/") + relativePath;
-        if (FileExists(rootPath.c_str()))
-        {
-            return LoadMusicStream(rootPath.c_str());
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        return LoadMusicStream(debugPath.c_str());
+        return AssetLoader::TryLoadMusic(PlayerAudioPath(fileName));
     }
 
     void PlaySoundSafe(const Sound& sound)

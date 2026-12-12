@@ -30,6 +30,8 @@ constexpr float MAGNET_STONE_LIFETIME = 6.0f;   // Seconds before expiry
 constexpr float MAGNET_STONE_RADIUS   = 16.0f;  // Pickup radius (visible center)
 constexpr float MAGNET_STONE_DRAW_SIZE = 40.0f; // World-space sprite size (~other stones' 48px)
 
+// Final Boss reward pickup: 10s arena-wide stone
+// attraction, visible-bounds-corrected sprite.
 class MagnetStone
 {
     friend class Game; // Game reads position for collection FX + overlap

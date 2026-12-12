@@ -19,6 +19,8 @@
 
 #include "raylib.h"
 
+// Horizontal-strip projectile skin: looping flight
+// animation and one-shot impact playback.
 class ProjectileSkin
 {
 private:

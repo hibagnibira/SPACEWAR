@@ -11,6 +11,8 @@
 
 #include "raylib.h"
 
+// Applied session settings — plain fields by design; the
+// Options panel commits values here.
 struct GameSettings
 {
     // Applied audio volumes as linear multipliers (1.0 = 100%).

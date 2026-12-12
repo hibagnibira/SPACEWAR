@@ -26,6 +26,8 @@
 // Size buckets drive health, collision radius, sprite pool, and rotation feel.
 enum class AsteroidSizeClass { Small, Medium, Large };
 
+// Environmental hazard: drifts, rotates, damages on contact,
+// destroyed by projectiles.
 class Asteroid
 {
     // Grant Game direct access to position/sizeClass for debris FX and

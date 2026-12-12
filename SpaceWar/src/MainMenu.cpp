@@ -3,6 +3,7 @@
 // ----------------------------------------------------------------------------
 #include "MainMenu.h"
 
+#include "AssetLoader.h"
 #include "UiKit.h"
 
 #include <algorithm>
@@ -85,25 +86,7 @@ namespace
         return static_cast<float>(GetRandomValue(0, 1000000)) / 1000000.0f;
     }
 
-    // Same asset-path fallback used across the project: "assets/..." first
-    // (project root as CWD), then "../../assets/..." (VS debugger runs the
-    // exe from x64/Debug).
-    bool TryLoadTexture(const std::string& relPath, Texture2D& out)
-    {
-        const std::string local = "assets/" + relPath;
-        if (FileExists(local.c_str()))
-        {
-            out = LoadTexture(local.c_str());
-            return out.id != 0;
-        }
-        const std::string parent = "../../assets/" + relPath;
-        if (FileExists(parent.c_str()))
-        {
-            out = LoadTexture(parent.c_str());
-            return out.id != 0;
-        }
-        return false;
-    }
+    using AssetLoader::TryLoadTexture;
 
     Rectangle ToScreenRect(float ox, float oy, float scale, const Rectangle& design)
     {

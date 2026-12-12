@@ -33,6 +33,8 @@ constexpr float ENEMY_PROJ_LIFETIME      = 2.5f;   // seconds before expiry
 constexpr float ENEMY_PROJ_MAX_DISTANCE  = 1600.0f;// px of travel before expiry
 constexpr float ENEMY_PROJ_SPRITE_SIZE   = 30.0f;  // longest side of flight sprite
 
+// Enemy-fired shot: fixed trajectory, sprite-strip flight
+// animation, travel expiry.
 class EnemyProjectile
 {
     // Grant Game access to m_impactSkin when spawning impact bursts.

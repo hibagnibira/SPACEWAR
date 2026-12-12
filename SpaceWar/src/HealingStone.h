@@ -23,6 +23,8 @@ constexpr float HEALING_AMOUNT = 1.0f;          // Health restored per stone
 constexpr float HEALING_STONE_LIFETIME = 3.0f;  // Seconds before expiry
 constexpr float HEALING_STONE_RADIUS = 8.0f;    // Collision/draw radius
 
+// Arena pickup: restores 1% player health on contact,
+// expires after a short lifetime.
 class HealingStone
 {
     friend class Game; // Game reads position for collection FX + overlap

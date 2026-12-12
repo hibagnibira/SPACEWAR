@@ -10,6 +10,7 @@
 // ----------------------------------------------------------------------------
 #include "ScorePanel.h"
 
+#include "AssetLoader.h"
 #include "UiKit.h"
 
 #include <algorithm>
@@ -37,25 +38,7 @@ namespace
     const Rectangle TROPHY_SRC = { 316.0f, 642.0f, 275.0f,  95.0f }; // rank-1 trophy art
     const Rectangle BACK_SRC   = {  45.0f, 653.0f, 254.0f,  73.0f }; // BACK button
 
-    // Same asset-path fallback used across the project: "assets/..."
-    // first (project root as CWD), then "../../assets/..." (VS debugger
-    // runs the exe from x64/Debug).
-    bool TryLoadTexture(const std::string& relPath, Texture2D& out)
-    {
-        const std::string local = "assets/" + relPath;
-        if (FileExists(local.c_str()))
-        {
-            out = LoadTexture(local.c_str());
-            return out.id != 0;
-        }
-        const std::string parent = "../../assets/" + relPath;
-        if (FileExists(parent.c_str()))
-        {
-            out = LoadTexture(parent.c_str());
-            return out.id != 0;
-        }
-        return false;
-    }
+    using AssetLoader::TryLoadTexture;
 
     // Close button rect — identical placement/sizing to the Options
     // Panel's X close (top-right corner of the panel border).

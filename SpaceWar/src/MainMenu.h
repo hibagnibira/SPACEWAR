@@ -15,6 +15,8 @@
 
 #include <vector>
 
+// Title-screen state: artwork, START/OPTIONS/SCORE/QUIT
+// navigation, panels, and START fade.
 class MainMenu
 {
 public:

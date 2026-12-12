@@ -45,6 +45,8 @@ constexpr float FOLLOW_PLAYER_SEPARATION = 60.0f; // px — enemy keeps this far
 constexpr float FOLLOW_SEPARATION_PUSH   = 1.2f;  // direct repulsion strength (x max speed)
 constexpr float FOLLOW_SEPARATION_SLIDE  = 0.7f;  // tangential slide strength (x max speed)
 
+// Shared follow-behind steering: smoothed velocity + anchor
+// trailing the player for enemy Types 1 and 2.
 class FollowSteering
 {
 private:

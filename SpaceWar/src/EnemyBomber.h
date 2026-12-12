@@ -73,6 +73,8 @@ constexpr float ENEMY3_AVOID_MAX = 1.5f;
 // smooth turns. ~4/s gives a gentle ~0.25s time constant.
 constexpr float ENEMY3_TURN_RATE = 4.0f;
 
+// Type-3 Bomber: slow wanderer near its spawn that launches
+// Bomb entities on cooldown.
 class EnemyBomber
 {
     // Grant Game access to position for spawn separation checks (same

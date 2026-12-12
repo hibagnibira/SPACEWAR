@@ -114,6 +114,7 @@ constexpr float ENEMY1_AIM_MAX_LEAD        = 280.0f;// px — hard cap on aim le
 // aim) is shared.
 // ----------------------------------------------------------------------------
 
+// Type-1 hostile ship: wander -> detect -> chase the player.
 class Enemy
 {
     // Grant Game access to position for mutual enemy separation (same

@@ -225,6 +225,26 @@ void DrawUiSprite(const Texture2D& tex, float x, float y, float w, float h,
         Vector2{ 0.0f, 0.0f }, 0.0f, tint);
 }
 
+void DrawUiSheetSprite(const Texture2D& tex, Rectangle src,
+                       Rectangle dest, Color tint)
+{
+    if (tex.id == 0) return;
+    const float sa = src.width / src.height;
+    const float da = dest.width / dest.height;
+    Rectangle d = dest;
+    if (sa > da)
+    {
+        d.height = dest.width / sa;
+        d.y = dest.y + (dest.height - d.height) * 0.5f;
+    }
+    else
+    {
+        d.width = dest.height * sa;
+        d.x = dest.x + (dest.width - d.width) * 0.5f;
+    }
+    DrawTexturePro(tex, src, d, { 0.0f, 0.0f }, 0.0f, tint);
+}
+
 void PlayUiClick()
 {
     const Sound& s = GetUiKit().uiClick;

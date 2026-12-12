@@ -3,6 +3,7 @@
 // frame drawing for projectile sprites. See ProjectileSkin.h.
 
 #include "ProjectileSkin.h"
+#include "AssetLoader.h"
 #include <string>
 
 namespace
@@ -17,23 +18,7 @@ ProjectileSkin::~ProjectileSkin()
 
 bool ProjectileSkin::TryLoadTexture(const char* relativePath, Texture2D& out)
 {
-    const std::string base = relativePath;
-
-    const std::string local = "assets/" + base;
-    if (FileExists(local.c_str()))
-    {
-        out = LoadTexture(local.c_str());
-        return out.id != 0;
-    }
-
-    const std::string parent = "../../assets/" + base;
-    if (FileExists(parent.c_str()))
-    {
-        out = LoadTexture(parent.c_str());
-        return out.id != 0;
-    }
-
-    return false;
+    return AssetLoader::TryLoadTexture(relativePath, out);
 }
 
 bool ProjectileSkin::Load(const char* relativePath, int frameCount, float forwardDeg)

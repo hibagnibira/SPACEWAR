@@ -3,6 +3,7 @@
 // See SpaceBackground.h for the layer/parallax model.
 
 #include "SpaceBackground.h"
+#include "AssetLoader.h"
 #include "ChunkDecor.h"
 #include <cmath>
 #include <string>
@@ -86,14 +87,8 @@ namespace
 // ----------------------------------------------------------------------------
 Texture2D SpaceBackground::LoadTextureSafe(const char* subdir, const char* fileName)
 {
-    std::string rootPath = std::string("assets/") + subdir + "/" + fileName;
-    if (FileExists(rootPath.c_str()))
-    {
-        return LoadTexture(rootPath.c_str());
-    }
-
-    std::string debugPath = std::string("../../assets/") + subdir + "/" + fileName;
-    return LoadTexture(debugPath.c_str());
+    return AssetLoader::TryLoadTexture(
+        std::string(subdir) + "/" + fileName);
 }
 
 // ----------------------------------------------------------------------------

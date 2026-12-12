@@ -49,6 +49,8 @@ constexpr float BOMB_BURST_DURATION  = 0.6f;// s — Particle02+04 explosion bur
 constexpr float BOMB_EXPLOSION_RADIUS = 90.0f; // blast area at the target
 constexpr float BOMB_EXPLOSION_DAMAGE = 20.0f;// blast damage on detonation
 
+// Type-3 two-stage attack: flying white circle -> Light Bomb
+// detonation sequence -> explosion finale.
 class Bomb
 {
 private:

@@ -35,6 +35,8 @@ enum class SessionReward
     COUNT
 };
 
+// Session unlock registry: which SessionRewards have been
+// earned this run; nothing persists to disk.
 class UnlockProgress
 {
 public:

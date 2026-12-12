@@ -18,6 +18,8 @@ class ProjectileSkin;
 constexpr float PROJECTILE_IMPACT_DURATION = 0.5f;  // seconds — one strip pass
 constexpr float PROJECTILE_IMPACT_SPRITE_SIZE = 42.0f; // longest side (px)
 
+// One-shot impact burst at projectile/player contact;
+// non-owning skin pointer like EnemyProjectile.
 class ProjectileImpact
 {
 private:

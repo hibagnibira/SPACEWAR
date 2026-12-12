@@ -31,6 +31,8 @@ enum class Wave4StoneKind
     Energy        = 1  // enemy drop   -> +1 Energy Wave charge
 };
 
+// Wave-4 collectible: DamageBooster (arena) or Energy
+// charge (enemy drop).
 class Wave4Stone
 {
     friend class Game; // Game reads kind/position for collection effects

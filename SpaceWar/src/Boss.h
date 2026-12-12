@@ -33,6 +33,8 @@
 #include "EnemyShipVisual.h"
 #include <vector>
 
+// Final Round boss entity: hull/shield/death visuals, health,
+// shield cycle, entrance/drift motion, and attack timing.
 class Boss
 {
 public:

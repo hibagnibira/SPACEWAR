@@ -2,6 +2,7 @@
 // Purpose: Implements the methods declared in MagnetStone.h.
 
 #include "MagnetStone.h"
+#include "AssetLoader.h"
 #include <cmath>
 #include <string>
 #include <vector>
@@ -33,24 +34,12 @@ namespace
         return sheet;
     }
 
-    bool ResolveAssetPath(const char* relative, std::string& outPath)
-    {
-        const std::string rootPath = std::string("assets/") + relative;
-        if (FileExists(rootPath.c_str()))
-        {
-            outPath = rootPath;
-            return true;
-        }
-        outPath = std::string("../../") + rootPath;
-        return FileExists(outPath.c_str());
-    }
-
     MagnetSheet::MagnetSheet()
         : tex{ 0 }
         , src{ 0.0f, 0.0f, 0.0f, 0.0f }
     {
-        std::string path;
-        if (!ResolveAssetPath(MAGNET_PATH, path))
+        const std::string path = AssetLoader::ResolvePath(MAGNET_PATH);
+        if (path.empty())
         {
             return;
         }

@@ -11,6 +11,8 @@
 
 #pragma once
 
+// Persistent best-run record (score + time) in
+// highscore.txt next to the executable.
 class HighScore
 {
 public:

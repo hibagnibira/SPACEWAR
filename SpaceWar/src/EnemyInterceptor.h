@@ -74,6 +74,8 @@ constexpr float WAVE2_T2_FIRE_MULT  = 1.3f;  // fire interval multiplier
 // World-space width/height the hull sprite is drawn at (visual only).
 constexpr float ENEMY2_DRAW_SIZE = 70.0f; // was 58 — ~20% larger for visibility
 
+// Type-2 Front Interceptor: follow-behind pursuit in its own
+// lateral lane.
 class EnemyInterceptor
 {
     // Grant Game access to position for mutual enemy separation (no getters).

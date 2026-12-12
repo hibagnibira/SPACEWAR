@@ -34,6 +34,8 @@ constexpr float BULLET_RADIUS = 4.0f;          // collision radius (unchanged by
 constexpr float BULLET_CELL = 32.0f;           // projectile spritesheet cell size
 constexpr float BULLET_ANIM_FPS = 14.0f;       // sprite animation speed
 
+// Player/enemy projectile: travel, range expiry, sprite
+// animation, and damage-on-contact data.
 class Bullet
 {
     // Grant Game direct access to private attributes (damage, position)

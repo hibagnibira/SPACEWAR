@@ -2,6 +2,7 @@
 // Purpose: Implements the methods declared in Wave4Stone.h.
 
 #include "Wave4Stone.h"
+#include "AssetLoader.h"
 #include <cmath>
 #include <string>
 
@@ -22,18 +23,10 @@ namespace
     constexpr float STONE_FPS = 10.0f;          // idle animation speed
     constexpr float STONE_DRAW_SCALE = 1.5f;    // 32px cell -> ~48px world sprite
 
-    // Mirrors HealingStone::LoadStoneTexture: try assets/ first, then the
-    // ../../assets/ fallback used when running from a build output dir.
+    // Shared assets/ -> ../../assets/ resolution (see AssetLoader.h).
     Texture2D LoadStoneSheet(const char* relativePath)
     {
-        const std::string rootPath = std::string("assets/") + relativePath;
-        if (FileExists(rootPath.c_str()))
-        {
-            return LoadTexture(rootPath.c_str());
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        return LoadTexture(debugPath.c_str());
+        return AssetLoader::TryLoadTexture(relativePath);
     }
 
     // Process-lifetime shared sheets: loaded once on first use per kind,

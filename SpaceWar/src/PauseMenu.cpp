@@ -3,6 +3,7 @@
 // ----------------------------------------------------------------------------
 #include "PauseMenu.h"
 
+#include "AssetLoader.h"
 #include "UiKit.h"
 
 #include <string>
@@ -29,29 +30,6 @@ namespace
         { 397.0f, 466.0f, 357.0f, 144.0f }, // OPTIONS selected
         { 769.0f, 466.0f, 357.0f, 144.0f }  // MENU selected
     };
-
-    // Draw a sheet sprite into dest preserving its aspect ratio,
-    // centred inside the destination box (same rule the Options Panel
-    // uses — state sprites keep their own art proportions).
-    void DrawSheetSprite(const Texture2D& tex, Rectangle src,
-                         Rectangle dest, Color tint = WHITE)
-    {
-        if (tex.id == 0) return;
-        const float sa = src.width / src.height;
-        const float da = dest.width / dest.height;
-        Rectangle d = dest;
-        if (sa > da)
-        {
-            d.height = dest.width / sa;
-            d.y = dest.y + (dest.height - d.height) * 0.5f;
-        }
-        else
-        {
-            d.width = dest.height * sa;
-            d.x = dest.x + (dest.width - d.width) * 0.5f;
-        }
-        DrawTexturePro(tex, src, d, { 0.0f, 0.0f }, 0.0f, tint);
-    }
 
     // Button geometry: drawn at the normal strip's aspect (~339x125),
     // centred column under the title banner. Both states draw into the
@@ -81,25 +59,7 @@ namespace
     const Color PAUSE_GOLD = { 255, 215, 80, 255 };
     const Color PAUSE_DIM  = { 4, 6, 18, 175 };
 
-    // Same asset-path fallback used across the project: "assets/..." first
-    // (project root as CWD), then "../../assets/..." (VS debugger runs the
-    // exe from x64/Debug).
-    bool TryLoadTexture(const std::string& relPath, Texture2D& out)
-    {
-        const std::string local = "assets/" + relPath;
-        if (FileExists(local.c_str()))
-        {
-            out = LoadTexture(local.c_str());
-            return out.id != 0;
-        }
-        const std::string parent = "../../assets/" + relPath;
-        if (FileExists(parent.c_str()))
-        {
-            out = LoadTexture(parent.c_str());
-            return out.id != 0;
-        }
-        return false;
-    }
+    using AssetLoader::TryLoadTexture;
 }
 
 PauseMenu::PauseMenu()
@@ -310,12 +270,12 @@ void PauseMenu::Draw() const
     // selected-row sprite as the selection changes — same rect.
     if (m_sheet.id != 0)
     {
-        DrawSheetSprite(m_sheet, MSG_SRC[static_cast<int>(m_message)],
+        DrawUiSheetSprite(m_sheet, MSG_SRC[static_cast<int>(m_message)],
                         layout.title);
         for (int i = 0; i < 3; ++i)
         {
             const Rectangle& r = layout.button[i];
-            DrawSheetSprite(m_sheet,
+            DrawUiSheetSprite(m_sheet,
                 (i == m_selection) ? BTN_S_SRC[i] : BTN_N_SRC[i], r);
         }
     }

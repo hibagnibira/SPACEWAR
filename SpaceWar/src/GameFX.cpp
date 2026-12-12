@@ -528,6 +528,50 @@ namespace
         return assets;
     }
 
+    // ----------------------------------------------------------------------------
+    // Wave-transition title banners from "full waves transition.png"
+    // (1152x864, real alpha — no canvas keying needed). Six sprites in
+    // sheet order, regions measured from the sheet's alpha components:
+    // WAVE 1..5 across the two rows, then the taller FINAL BATTLE banner.
+    // ----------------------------------------------------------------------------
+    struct WaveTransitionAssets
+    {
+        Texture2D sheet;  // full waves transition.png
+
+        WaveTransitionAssets()
+        {
+            const char* path = "assets/waves/full waves transition.png";
+            if (!FileExists(path))
+            {
+                path = "../../assets/waves/full waves transition.png";
+            }
+            sheet = LoadTexture(path);
+            if (sheet.id != 0)
+            {
+                SetTextureFilter(sheet, TEXTURE_FILTER_BILINEAR);
+            }
+        }
+        ~WaveTransitionAssets()
+        {
+            if (sheet.id != 0) UnloadTexture(sheet);
+        }
+    };
+
+    const WaveTransitionAssets& GetWaveTransitionAssets()
+    {
+        static WaveTransitionAssets assets;
+        return assets;
+    }
+
+    constexpr Rectangle WAVE_TITLE_SRC[6] = {
+        {  48.0f, 252.0f, 320.0f, 119.0f }, // WAVE 1
+        { 413.0f, 253.0f, 327.0f, 118.0f }, // WAVE 2
+        { 781.0f, 252.0f, 327.0f, 119.0f }, // WAVE 3
+        {  42.0f, 488.0f, 329.0f, 121.0f }, // WAVE 4
+        { 411.0f, 490.0f, 329.0f, 118.0f }, // WAVE 5
+        { 795.0f, 454.0f, 315.0f, 191.0f }  // FINAL BATTLE (two-line banner)
+    };
+
     // Sprite regions inside the weapon sheet cutout. Each weapon group
     // holds three state sprites left-to-right: large = active/selected
     // (brightest), mid = unlocked, small/dark = locked — same state
@@ -1535,6 +1579,251 @@ void Game::DrawHudLogo() const
 }
 
 // ----------------------------------------------------------------------------
+// DrawWaveIntro — centered wave/final-battle banner over the frozen scene.
+// "full waves transition.png" supplies the six title sprites (labels baked
+// into the art); each draws inside a darkened full-screen overlay so it
+// reads over any background, aspect preserved inside a fixed screen-space
+// box — state changes never move or resize it. Falls back to the kit
+// pixel-font text when the sheet is unavailable.
+// ----------------------------------------------------------------------------
+void Game::DrawWaveIntro() const
+{
+    const bool waveBanner =
+        (m_wave1Stage == WaveStage::Announcement && m_waveAnnouncementTimer > 0.0f) ||
+        m_wave2Stage == Wave2Stage::Prep ||
+        m_wave3Stage == Wave3Stage::Prep ||
+        m_wave4Stage == Wave4Stage::Prep ||
+        m_wave5Stage == Wave5Stage::Prep;
+    const bool finalBanner =
+        m_finalRoundStage == FinalRoundStage::Intro &&
+        m_finalBattleBannerTimer > 0.0f;
+    if (!waveBanner && !finalBanner)
+    {
+        return;
+    }
+
+    const float sw = static_cast<float>(GetScreenWidth());
+    const float sh = static_cast<float>(GetScreenHeight());
+
+    // Fade envelope: eases 0->1 over the first FADE seconds of the
+    // transition window, holds, then eases 1->0 over the last FADE
+    // seconds — the sprite and overlay dissolve before the wave/boss
+    // begins. The countdown clocks are the same ones the stage machines
+    // run (announcement timer, shared prep hold, final banner timer);
+    // m_waveIntroWindow records each window's armed length so the
+    // shortened TRY AGAIN return fades correctly too.
+    const float total = m_waveIntroWindow > 0.0f ? m_waveIntroWindow : 3.0f;
+    constexpr float FADE  = 0.4f;
+    float remain = m_respawnPrepTimer; // Wave2-5 Prep countdown
+    if (finalBanner)
+    {
+        remain = m_finalBattleBannerTimer;
+    }
+    else if (m_wave1Stage == WaveStage::Announcement &&
+             m_waveAnnouncementTimer > 0.0f)
+    {
+        remain = m_waveAnnouncementTimer;
+    }
+    const float elapsed = total - remain;
+    float env = 1.0f;
+    if (elapsed < FADE)      env = elapsed / FADE;
+    else if (remain < FADE)  env = remain / FADE;
+    env = env < 0.0f ? 0.0f : (env > 1.0f ? 1.0f : env);
+    env = env * env * (3.0f - 2.0f * env); // smoothstep
+    if (env <= 0.001f) return;
+
+    // Darken the frozen gameplay behind the banner.
+    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
+                  Color{ 0, 4, 12,
+                         static_cast<unsigned char>(150.0f * env) });
+
+    const WaveTransitionAssets& art = GetWaveTransitionAssets();
+    const int spriteIndex = finalBanner ? 5
+        : std::clamp(m_waveNumber - 1, 0, 4);
+    const Rectangle src = WAVE_TITLE_SRC[spriteIndex];
+
+    // Fit the sprite inside a fixed centred box, aspect preserved.
+    constexpr float MAX_W = 0.26f;  // fraction of screen width
+    constexpr float MAX_H = 0.10f;  // fraction of screen height
+    const float boxW = sw * MAX_W;
+    const float boxH = sh * MAX_H;
+    const float sa = src.width / src.height;
+    float dw = boxW, dh = boxW / sa;
+    if (dh > boxH)
+    {
+        dh = boxH;
+        dw = boxH * sa;
+    }
+    const Rectangle dest = { (sw - dw) * 0.5f, (sh - dh) * 0.5f, dw, dh };
+
+    if (art.sheet.id != 0)
+    {
+        DrawTexturePro(art.sheet, src, dest,
+                       Vector2{ 0.0f, 0.0f }, 0.0f, Fade(WHITE, env));
+        return;
+    }
+
+    // Fallback: same centred position, kit pixel font.
+    const char* waveText = finalBanner
+        ? "FINAL BATTLE" : TextFormat("WAVE %d", m_waveNumber);
+    constexpr int waveFontSize = 52;
+    const int waveWidth = MeasureText(waveText, waveFontSize);
+    DrawText(waveText, static_cast<int>((sw - waveWidth) * 0.5f),
+             static_cast<int>(sh * 0.5f - waveFontSize * 0.5f),
+             waveFontSize, Fade(RAYWHITE, env));
+}
+
+namespace
+{
+// Word-wrap pixel-font text to a pixel width for the storyline dialogue.
+// Tokens are re-joined with explicit spaces so words are never
+// concatenated; sentences contain no word wider than the wrap width, so
+// no hard-split fallback is needed here.
+std::vector<std::string> WrapStoryLines(const std::string& text, int maxWidth,
+                                        int scale)
+{
+    std::vector<std::string> lines;
+    std::string line;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        const size_t sp = text.find(' ', pos);
+        const std::string word = text.substr(
+            pos, sp == std::string::npos ? std::string::npos : sp - pos);
+        pos = (sp == std::string::npos) ? text.size() : sp + 1;
+        if (word.empty()) continue;
+
+        const std::string trial =
+            line.empty() ? word : line + " " + word;
+        if (!line.empty() &&
+            PixelTextWidth(trial.c_str(), scale) > maxWidth)
+        {
+            lines.push_back(line);
+            line = word;
+        }
+        else
+        {
+            line = trial;
+        }
+    }
+    if (!line.empty()) lines.push_back(line);
+    return lines;
+}
+} // namespace
+
+// ----------------------------------------------------------------------------
+// DrawStoryline — Commander transmission intro (fresh runs only). The
+// asset is a dialogue panel floating over the living game backdrop:
+// ~65% of screen width, aspect preserved, horizontally centred and
+// bottom-anchored. COMMANDER is drawn into the panel's top nameplate
+// strip, the current sentence types out inside the ruled dialogue
+// area, and a subtle CONTINUE hint appears once the line is complete.
+// Lifetime and click handling live in Game::UpdateStoryline.
+// ----------------------------------------------------------------------------
+void Game::DrawStoryline() const
+{
+    const float sw = static_cast<float>(GetScreenWidth());
+    const float sh = static_cast<float>(GetScreenHeight());
+
+    const float sa = static_cast<float>(m_storyline.width) /
+                     static_cast<float>(m_storyline.height);
+    const float dw = sw * 0.65f;           // substantial lower panel
+    const float dh = dw / sa;              // aspect preserved, never stretched
+    const float dx = (sw - dw) * 0.5f;     // horizontally centred
+    const float dy = sh - dh - sh * 0.02f; // bottom-anchored, ~2% margin
+    const Rectangle dest = { dx, dy, dw, dh };
+    const Rectangle src = { 0.0f, 0.0f,
+                            static_cast<float>(m_storyline.width),
+                            static_cast<float>(m_storyline.height) };
+    DrawTexturePro(m_storyline, src, dest,
+                   Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+
+    // Asset-space -> screen-space mapping for the text zones. The
+    // artwork's dark interior runs roughly x[40,1480] y[95,548]; the
+    // nameplate strip sits above the first rule (~y150) and the ruled
+    // bands below it are the dialogue area.
+    const float k = dw / static_cast<float>(m_storyline.width);
+    const auto ax = [&](float v) { return dx + v * k; };
+    const auto ay = [&](float v) { return dy + v * k; };
+
+    // --- Speaker nameplate ---
+    constexpr int NAME_SCALE = 3;
+    DrawPixelText("COMMANDER",
+                  static_cast<int>(ax(92.0f)),
+                  static_cast<int>(ay(112.0f)),
+                  NAME_SCALE, Color{ 255, 205, 90, 255 });
+
+    // --- Typewriter dialogue ---
+    const int lineIndex =
+        std::clamp(m_storylineLine, 0, STORYLINE_LINE_COUNT - 1);
+    const std::string full = STORYLINE_LINES[lineIndex];
+    const int shown = std::clamp(
+        static_cast<int>(m_storylineReveal), 0,
+        static_cast<int>(full.size()));
+    const std::string visible = full.substr(0, static_cast<size_t>(shown));
+    const bool lineComplete = shown >= static_cast<int>(full.size());
+
+    constexpr int TEXT_SCALE = 3;
+    constexpr int TEXT_LEADING = 38;   // screen px between wrapped lines
+    const int textX = static_cast<int>(ax(95.0f));
+    const int wrapW = static_cast<int>(ax(1425.0f)) - textX;
+    const std::vector<std::string> lines =
+        WrapStoryLines(visible, wrapW, TEXT_SCALE);
+
+    // Vertically centre the wrapped block inside the ruled dialogue
+    // area (asset y ~165..530).
+    const float areaTop = ay(168.0f);
+    const float areaBottom = ay(528.0f);
+    const float blockH =
+        lines.empty() ? 0.0f
+                      : static_cast<float>(lines.size() - 1) * TEXT_LEADING +
+                        30.0f;
+    float textY = areaTop + (areaBottom - areaTop - blockH) * 0.5f;
+    for (const std::string& ln : lines)
+    {
+        DrawPixelText(ln.c_str(), textX, static_cast<int>(textY),
+                      TEXT_SCALE, Color{ 228, 224, 240, 255 });
+        textY += TEXT_LEADING;
+    }
+
+    // --- CONTINUE hint: only once the sentence is fully revealed ---
+    if (lineComplete)
+    {
+        constexpr int HINT_SCALE = 2;
+        const char* hint = "CONTINUE";
+        const int hintW = PixelTextWidth(hint, HINT_SCALE);
+        // Gentle pulse so it reads as a prompt, not a label.
+        const float pulse = static_cast<float>(
+            150.0 + 70.0 * std::sin(GetTime() * 4.0));
+        DrawPixelText(hint,
+                      static_cast<int>(ax(1400.0f)) - hintW,
+                      static_cast<int>(ay(505.0f)),
+                      HINT_SCALE,
+                      Color{ 140, 220, 255,
+                             static_cast<unsigned char>(pulse) });
+    }
+
+    // --- SKIP button: top-right corner, outside the dialogue panel ---
+    // Kit nine-slice plate + pixel label; hover brightens to gold so the
+    // affordance is obvious without distracting from the transmission.
+    const Rectangle skip = StorySkipRect();
+    const bool skipHover =
+        CheckCollisionPointRec(GetMousePosition(), skip);
+    DrawUiPanel(skip.x, skip.y, skip.width, skip.height);
+    constexpr int SKIP_SCALE = 2;
+    const char* skipText = "SKIP";
+    const int skipTextW = PixelTextWidth(skipText, SKIP_SCALE);
+    // Glyph cell is 7px*scale tall, drawn yoff*scale below the pen —
+    // pen sits ~11px above the button's visual centre at scale 2.
+    DrawPixelText(skipText,
+                  static_cast<int>(skip.x + (skip.width - skipTextW) * 0.5f),
+                  static_cast<int>(skip.y + skip.height * 0.5f - 11.0f),
+                  SKIP_SCALE,
+                  skipHover ? Color{ 255, 224, 140, 255 }
+                            : Color{ 165, 190, 225, 255 });
+}
+
+// ----------------------------------------------------------------------------
 // DrawPauseIcon — clickable pause button, extreme top-right corner.
 // Full-menus button sprite with baked normal/hover/pressed variants.
 // The click itself is handled in Game::Update.
@@ -1868,6 +2157,36 @@ void Game::DrawWeaponColumn() const
 }
 
 // ----------------------------------------------------------------------------
+// DrawTryAgain — TRY AGAIN life-state sprite
+// Third sprite of assets/waves/life states.png (VICTORY / GAME OVER /
+// TRY AGAIN). Shown for the WHOLE respawnable death window (any lost
+// life while lives remain) as a small subtle title above centre; the
+// 3-2-1 countdown draws below it in the final seconds, and the
+// third-life Game Over path never reaches this gate. Aspect preserved.
+// ----------------------------------------------------------------------------
+void Game::DrawTryAgain() const
+{
+    if (m_lifeStates.id == 0 || m_gameOver || !m_player.m_isDead ||
+        m_respawnTimer <= 0.0f)
+    {
+        return;
+    }
+
+    // TRY AGAIN sprite bounds inside the 1344x756 sheet (third element).
+    const Rectangle src = { 976.0f, 269.0f, 303.0f, 217.0f };
+    const float sw = static_cast<float>(GetScreenWidth());
+    const float sh = static_cast<float>(GetScreenHeight());
+
+    const float sa = src.width / src.height;
+    const float dw = sw * 0.15f;   // small subtle title above the countdown
+    const float dh = dw / sa;
+    const Rectangle dest = { (sw - dw) * 0.5f, sh * 0.40f - dh * 0.5f,
+                              dw, dh };
+    DrawTexturePro(m_lifeStates, src, dest,
+                   Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+}
+
+// ----------------------------------------------------------------------------
 // DrawRespawnCountdown — placeholder respawn countdown
 // Simple centered numeral during the last RESPAWN_COUNTDOWN_SECONDS of
 // the 5s death delay: ceil(remaining) shows 3, then 2, then 1. Deliberately
@@ -1887,38 +2206,16 @@ void Game::DrawRespawnCountdown() const
 
     const char* text = TextFormat("%d", n);
     constexpr int FONT = 64;
+    // Sits below the TRY AGAIN title card (which owns the upper third
+    // during a respawnable death) with a clear gap between them.
     DrawText(text,
              (m_screenWidth - MeasureText(text, FONT)) / 2,
-             m_screenHeight / 2 - FONT / 2, FONT, YELLOW);
+             static_cast<int>(m_screenHeight * 0.58f) - FONT / 2,
+             FONT, YELLOW);
 }
 
-// ----------------------------------------------------------------------------
-// DrawGameOver — terminal screen
-// Centered GAME OVER title + final score + final playtimer over the
-// frozen world. No buttons or extras — full presentation comes later.
-// ----------------------------------------------------------------------------
-void Game::DrawGameOver() const
-{
-    constexpr int TITLE_FONT = 56;
-    constexpr int LINE_FONT  = 22;
-
-    const char* title = "GAME OVER";
-    DrawText(title,
-             (m_screenWidth - MeasureText(title, TITLE_FONT)) / 2,
-             m_screenHeight / 2 - 90, TITLE_FONT, RED);
-
-    const char* score = TextFormat("SCORE: %06d", m_score);
-    DrawText(score,
-             (m_screenWidth - MeasureText(score, LINE_FONT)) / 2,
-             m_screenHeight / 2 - 10, LINE_FONT, YELLOW);
-
-    const int totalSec = static_cast<int>(m_gameTimer);
-    const char* time = TextFormat("TIME: %02d:%02d", totalSec / 60,
-                                  totalSec % 60);
-    DrawText(time,
-             (m_screenWidth - MeasureText(time, LINE_FONT)) / 2,
-             m_screenHeight / 2 + 24, LINE_FONT, LIGHTGRAY);
-}
+// (DrawGameOver retired: the third-life end screen is now the dedicated
+// GameOverMenu — "game over assets.png" tab strip — drawn by Game.)
 
 // ----------------------------------------------------------------------------
 // Player-hit spark FX (Final Round boss feedback)

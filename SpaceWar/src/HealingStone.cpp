@@ -2,6 +2,7 @@
 // Purpose: Implements the methods declared in HealingStone.h.
 
 #include "HealingStone.h"
+#include "AssetLoader.h"
 #include <cmath>
 #include <string>
 
@@ -18,18 +19,10 @@ namespace
     constexpr float STONE_FPS = 10.0f;          // idle animation speed
     constexpr float STONE_DRAW_SCALE = 1.5f;    // 32px cell -> ~48px world sprite
 
-    // Mirrors Player::LoadPlayerTexture: try assets/ first, then the
-    // ../../assets/ fallback used when running from a build output directory.
+    // Shared assets/ -> ../../assets/ resolution (see AssetLoader.h).
     Texture2D LoadStoneTexture()
     {
-        const std::string rootPath = std::string("assets/") + STONE_SHEET_PATH;
-        if (FileExists(rootPath.c_str()))
-        {
-            return LoadTexture(rootPath.c_str());
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        return LoadTexture(debugPath.c_str());
+        return AssetLoader::TryLoadTexture(STONE_SHEET_PATH);
     }
 
     // Process-lifetime shared sheet: loaded once on first use, unloaded at

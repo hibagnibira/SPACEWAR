@@ -3,6 +3,7 @@
 // for composed enemy ship sprites. See EnemyShipVisual.h for ownership rules.
 
 #include "EnemyShipVisual.h"
+#include "AssetLoader.h"
 #include <cmath>
 #include <string>
 
@@ -21,23 +22,7 @@ EnemyShipVisual::~EnemyShipVisual()
 
 bool EnemyShipVisual::TryLoadTexture(const char* relativePath, Texture2D& out)
 {
-    const std::string base = relativePath;
-
-    const std::string local = "assets/" + base;
-    if (FileExists(local.c_str()))
-    {
-        out = LoadTexture(local.c_str());
-        return out.id != 0;
-    }
-
-    const std::string parent = "../../assets/" + base;
-    if (FileExists(parent.c_str()))
-    {
-        out = LoadTexture(parent.c_str());
-        return out.id != 0;
-    }
-
-    return false;
+    return AssetLoader::TryLoadTexture(relativePath, out);
 }
 
 void EnemyShipVisual::Load(const char* hullPath, const char* enginePath)

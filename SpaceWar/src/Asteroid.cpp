@@ -8,6 +8,7 @@
 // The sheet is loaded once process-wide and shared by every asteroid.
 
 #include "Asteroid.h"
+#include "AssetLoader.h"
 #include <cmath>
 #include <string>
 
@@ -69,20 +70,11 @@ namespace
         { 90.0f,  22.0f, 0.08f, 0.35f, LARGE_SPRITES,  3 }, // Large
     };
 
-    // Mirrors HealingStone's loader: try assets/ first, then the
-    // ../../assets/ fallback used when running from a build output dir.
+    // Shared assets/ -> ../../assets/ resolution; POINT filtering keeps
+    // the pixel-art sheet crisp.
     Texture2D LoadAsteroidSheet()
     {
-        const std::string rootPath = std::string("assets/background/steroids.png");
-        if (FileExists(rootPath.c_str()))
-        {
-            Texture2D tex = LoadTexture(rootPath.c_str());
-            SetTextureFilter(tex, TEXTURE_FILTER_POINT); // keep pixel-art crisp
-            return tex;
-        }
-
-        const std::string debugPath = std::string("../../") + rootPath;
-        Texture2D tex = LoadTexture(debugPath.c_str());
+        Texture2D tex = AssetLoader::TryLoadTexture("background/steroids.png");
         SetTextureFilter(tex, TEXTURE_FILTER_POINT);
         return tex;
     }

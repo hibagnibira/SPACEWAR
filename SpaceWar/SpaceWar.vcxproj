@@ -106,7 +106,6 @@
     <ClCompile Include="src\Bomb.cpp" />
     <ClCompile Include="src\Asteroid.cpp" />
     <ClCompile Include="src\Boss.cpp" />
-    <ClCompile Include="src\AssetManager.cpp" />
     <ClCompile Include="src\SpaceBackground.cpp" />
     <ClCompile Include="src\UnlockProgress.cpp" />
     <ClCompile Include="src\HighScore.cpp" />
@@ -114,6 +113,10 @@
     <ClCompile Include="src\OptionsPanel.cpp" />
     <ClCompile Include="src\ScorePanel.cpp" />
     <ClCompile Include="src\PauseMenu.cpp" />
+    <ClCompile Include="src\RedeemScreen.cpp" />
+    <ClCompile Include="src\GameOverMenu.cpp" />
+    <ClCompile Include="src\VictoryMenu.cpp" />
+    <ClCompile Include="src\MusicDirector.cpp" />
     <ClCompile Include="src\GameSettings.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -135,7 +138,7 @@
     <ClInclude Include="src\Bomb.h" />
     <ClInclude Include="src\Asteroid.h" />
     <ClInclude Include="src\Boss.h" />
-    <ClInclude Include="src\AssetManager.h" />
+    <ClInclude Include="src\AssetLoader.h" />
     <ClInclude Include="src\SpaceBackground.h" />
     <ClInclude Include="src\UnlockProgress.h" />
     <ClInclude Include="src\HighScore.h" />
@@ -144,6 +147,10 @@
     <ClInclude Include="src\OptionsPanel.h" />
     <ClInclude Include="src\ScorePanel.h" />
     <ClInclude Include="src\PauseMenu.h" />
+    <ClInclude Include="src\RedeemScreen.h" />
+    <ClInclude Include="src\GameOverMenu.h" />
+    <ClInclude Include="src\VictoryMenu.h" />
+    <ClInclude Include="src\MusicDirector.h" />
     <ClInclude Include="src\GameSettings.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

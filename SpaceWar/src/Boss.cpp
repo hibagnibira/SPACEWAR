@@ -8,6 +8,7 @@
 // fraction — volleys are queued here and spawned by Game.
 
 #include "Boss.h"
+#include "AssetLoader.h"
 #include "UiKit.h"
 
 #include <algorithm>
@@ -112,23 +113,14 @@ Boss::~Boss()
 
 bool Boss::TryLoadTexture(const char* relativePath, Texture2D& out)
 {
-    // Same dual-prefix convention as EnemyShipVisual/ProjectileSkin:
-    // "assets/..." from the project root, "../../assets/..." from x64/Debug.
-    std::string path = std::string("assets/") + relativePath;
-    if (FileExists(path.c_str()))
+    // Shared "assets/" -> "../../assets/" resolution; boss sheets are
+    // pixel art, so the POINT filter is applied on success.
+    if (!AssetLoader::TryLoadTexture(relativePath, out))
     {
-        out = LoadTexture(path.c_str());
-        SetTextureFilter(out, TEXTURE_FILTER_POINT);
-        return out.id != 0;
+        return false;
     }
-    path = std::string("../../assets/") + relativePath;
-    if (FileExists(path.c_str()))
-    {
-        out = LoadTexture(path.c_str());
-        SetTextureFilter(out, TEXTURE_FILTER_POINT);
-        return out.id != 0;
-    }
-    return false;
+    SetTextureFilter(out, TEXTURE_FILTER_POINT);
+    return true;
 }
 
 // ----------------------------------------------------------------------------

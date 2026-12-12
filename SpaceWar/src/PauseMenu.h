@@ -19,6 +19,8 @@
 #include "raylib.h"
 #include "OptionsPanel.h"
 
+// In-game pause overlay: RESUME / OPTIONS / MENU plus
+// the main-menu confirmation dialog.
 class PauseMenu
 {
 public:

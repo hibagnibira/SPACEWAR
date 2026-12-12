@@ -26,6 +26,8 @@ constexpr float TELEPORT_GALAXY_RADIUS = 40.0f;  // Pickup radius — the black-
 constexpr float TELEPORT_GALAXY_SIZE   = 520.0f;  // World-space sprite size
 constexpr float GALAXY_HP_THRESHOLD   = 0.25f;   // boss HP fraction that spawns it
 
+// Boss-reward pickup: appears at 25% boss HP, teleports
+// the player on collection.
 class TeleportGalaxy
 {
     friend class Game; // Game reads position/animTimer for draw + overlap

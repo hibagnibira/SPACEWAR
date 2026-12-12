@@ -5,11 +5,13 @@
 // rendering, collision detection, and enemy spawning.
 
 #include "Game.h"
+#include "AssetLoader.h"
 #include "ChunkDecor.h"
 #include "UiKit.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdlib>
+#include <string>
 
 // ----------------------------------------------------------------------------
 // Playable World — INFINITE. m_worldWidth/Height now describe only the
@@ -274,10 +276,19 @@ constexpr float ENEMY_ACTIVATION_DELAY = 1.0f;  // seconds enemies wait before p
 // Wave intro + post-respawn preparation
 constexpr float WAVE_INTRO_DURATION   = 3.0f;   // seconds the "WAVE n" text stays up
 constexpr float RESPAWN_PREP_DELAY    = 3.0f;   // seconds enemies hold after player respawn
+// TRY AGAIN fast return: after a life-loss respawn the restarted wave's
+// intro banner runs on this shortened window instead of the usual 3s —
+// same sprite, same fade envelope, just a snappier hand-back.
+constexpr float RESPAWN_WAVE_INTRO_SECONDS = 1.6f;
+// Storyline intro -> Wave-1 handoff: black fade-out that lifts onto the
+// Wave-1 announcement — same duration as the Main Menu START fade for a
+// consistent bookend. (The intro itself is player-paced, not timed.)
+constexpr float STORYLINE_FADE_DURATION = 0.6f;
+// Commander typewriter cadence: characters per second while a sentence
+// reveals. Clicks skip to the full line instantly, so this only sets the
+// reading pace of an untouched line.
+constexpr float STORYLINE_TYPE_CHARS_PER_SECOND = 42.0f;
 constexpr float WAVE2_MINI_DELAY      = 2.0f;   // seconds between Wave-2 mini-waves
-constexpr float SHIELD_UNLOCK_NOTICE  = 3.0f;   // seconds the unlock banner stays up
-constexpr float W2_REWARD_NOTICE      = 4.0f;   // two-line W2 reward banner duration
-
 // Wave 3 spawn director + roster requirements
 constexpr float W3_MEMBER_GAP   = 0.6f;  // s between enemies inside a mini-wave
 constexpr int   W3_MAX_ACTIVE   = 4;     // Type 1/2 enemies alive at once
@@ -395,7 +406,6 @@ constexpr int   W4_ENERGY_MAX_CHARGE     = 10;     // stones for a full bar
 constexpr float W4_ENERGY_WAVE_RADIUS    = 400.0f; // px — medium blast radius
 constexpr float W4_ENERGY_WAVE_BOSS_DMG  = 30.0f;  // per Type 3 hit (non-lethal)
 constexpr float W4_ENERGY_WAVE_FX_TIME   = 0.45f;  // s — ring expansion
-constexpr float W4_UNLOCK_NOTICE         = 3.5f;   // s — stones-unlocked banner
 // Hold-Q charging: the visual ring grows from START to MAX radius at a
 // constant px/s; reaching MAX auto-fires the existing Energy Wave. The
 // charge radius is VISUAL ONLY — it does not alter the damage radius.
@@ -440,6 +450,7 @@ namespace
         default:                            return Color{ 255, 255, 255, 255 };
         }
     }
+
 }
 
 Game::Game(int screenWidth, int screenHeight)
@@ -487,8 +498,6 @@ Game::Game(int screenWidth, int screenHeight)
     , m_waveAnnouncementTimer(WAVE_INTRO_DURATION)
     , m_gameTimer(0.0f)
     , m_gameTimerRunning(false)
-    , m_shieldUnlockNoticeTimer(0.0f)
-    , m_w2RewardNoticeTimer(0.0f)
     , m_devMenuOpen(false)
     , m_devMenuSelection(0)
     , m_paused(false)
@@ -530,13 +539,13 @@ Game::Game(int screenWidth, int screenHeight)
     , m_energyWaveOrigin{ 0.0f, 0.0f }
     , m_energyWaveCharging(false)
     , m_energyWaveChargeRadius(0.0f)
-    , m_w4UnlockNoticeTimer(0.0f)
     , m_w4T3WasAlive(false)
     , m_w4T3bWasAlive(false)
     , m_w5T3WasAlive(false)
     , m_wave5Stage(Wave5Stage::Inactive)
     , m_finalRoundStage(FinalRoundStage::Inactive)
     , m_finalRoundTimer(0.0f)
+    , m_finalBattleBannerTimer(0.0f)
     , m_bossContactCooldown(0.0f)
     , m_bossShieldWasUp(false)
     , m_w5MiniWave(-1)
@@ -568,7 +577,6 @@ Game::Game(int screenWidth, int screenHeight)
     , m_timeSlowGray(0.0f)
     , m_timeSlowLocGray(-1)
     , m_timeSlowLocVignette(-1)
-    , m_timeSlowGenuineUnlock(false)
     , m_respawnPrepTimer(0.0f)
     , m_lives(STARTING_LIVES)
     , m_respawnTimer(0.0f)
@@ -666,10 +674,32 @@ void Game::Init()
     // Gameplay hides it again for the custom reticle — StartNewGame()
     // calls DisableCursor() at the moment the run begins.
     EnableCursor();
+
+    // Storyline intro card — loaded once, drawn only while armed.
+    m_storyline = AssetLoader::TryLoadTexture("waves/storyline asset.png");
+    if (m_storyline.id != 0)
+    {
+        SetTextureFilter(m_storyline, TEXTURE_FILTER_BILINEAR);
+    }
+
+    // Life-state sheet (VICTORY / GAME OVER / TRY AGAIN sprites).
+    m_lifeStates = AssetLoader::TryLoadTexture("waves/life states.png");
+    if (m_lifeStates.id != 0)
+    {
+        SetTextureFilter(m_lifeStates, TEXTURE_FILTER_BILINEAR);
+    }
 }
 
 Game::~Game()
 {
+    if (m_storyline.id != 0)
+    {
+        UnloadTexture(m_storyline);
+    }
+    if (m_lifeStates.id != 0)
+    {
+        UnloadTexture(m_lifeStates);
+    }
     if (m_timeSlowTarget.texture.id != 0)
     {
         UnloadRenderTexture(m_timeSlowTarget);
@@ -713,6 +743,30 @@ void Game::Update(float dt)
 {
     if (dt <= 0.0f) return;
 
+    // Background music: resolved BEFORE every early return so the
+    // director keeps pumping in every state. Gameplay music plays ONLY
+    // while a wave is live — active combat, wave transitions, boss
+    // fights. Every menu or non-active screen gets menu music instead:
+    // Main Menu, storyline intro, pause/dev/redeem overlays, the TRY
+    // AGAIN death window (player dead), and the GAME OVER / VICTORY
+    // end screens. Because every overlay resolves to the same menu
+    // track, moving between them never restarts the music.
+    const bool menuScreen =
+        m_mainMenuOpen ||
+        m_storylineTimer > 0.0f ||          // Commander intro armed
+        m_paused ||
+        m_devMenuOpen ||
+        m_redeem.IsOpen() ||
+        m_player.m_isDead ||                // TRY AGAIN + countdown
+        m_gameOver ||
+        m_victoryOverride ||
+        (m_wave5Stage == Wave5Stage::Complete &&
+         m_finalRoundStage == FinalRoundStage::Complete);
+    m_music.SetTrack(menuScreen
+                         ? MusicDirector::Track::Menu
+                         : MusicDirector::Track::Gameplay);
+    m_music.Update(dt);
+
     // Main Menu: while open it owns ALL input and every gameplay update
     // below is suspended — the world, score, timer, and timers simply
     // hold their last state. The menu reports a single Action; Game maps
@@ -748,7 +802,10 @@ void Game::Update(float dt)
     // every gameplay update below is suspended — a full pause. F10
     // closes (ESC quits the app instead — handled above); closing
     // without a selection resumes untouched.
-    if (IsKeyPressed(KEY_F10))
+    // The redeem screen and storyline intro are modal: F10 must not open
+    // the dev menu over either (a jump would also cancel the intro).
+    if (IsKeyPressed(KEY_F10) && !m_redeem.IsOpen() &&
+        m_storylineTimer <= 0.0f)
     {
         m_devMenuOpen = !m_devMenuOpen;
         m_devMenuSelection = 0;
@@ -794,6 +851,46 @@ void Game::Update(float dt)
         }
         return;
     }
+    // Redeem screen: modal reward display — owns ALL input and suspends
+    // every gameplay update while open (same full-freeze contract as the
+    // pause menu). Placed before the pause-icon activation so a click
+    // that dismisses the screen cannot also open the pause menu, and so
+    // the pause icon/dev menu stay unreachable underneath it. Update()
+    // also ticks the reopen cooldown and handles the LEFT-ARROW reopen
+    // during normal gameplay. The OS cursor returns for card interaction
+    // and the reticle takes over again the moment it closes.
+    const bool redeemWasOpen = m_redeem.IsOpen();
+    m_redeem.Update(dt);
+    if (m_redeem.IsOpen())
+    {
+        if (!redeemWasOpen) EnableCursor();
+        return;
+    }
+    if (redeemWasOpen) DisableCursor();
+
+    // Storyline intro: player-paced Commander transmission at the start
+    // of a fresh run. Armed only by StartNewGame — dev-menu wave jumps
+    // and wave restarts never set it. While armed, UpdateStoryline owns
+    // ALL input (clicks advance the dialogue and can never reach gameplay)
+    // and every gameplay system below stays frozen — Wave 1's
+    // announcement cannot begin a frame early. Only the living backdrop
+    // (background + asteroid drift) keeps animating.
+    if (m_storylineTimer > 0.0f)
+    {
+        UpdateStoryline(dt);
+        return;
+    }
+
+    // Storyline -> Wave-1 fade: gameplay resumes UNDERNEATH the fading
+    // overlay (the Wave-1 announcement clock starts here), so the black
+    // veil simply lifts onto the normal wave intro — no overlap with the
+    // story panel, which is already gone.
+    if (m_storylineFadeTimer > 0.0f)
+    {
+        m_storylineFadeTimer -= dt;
+        if (m_storylineFadeTimer < 0.0f) m_storylineFadeTimer = 0.0f;
+    }
+
     if (iconClicked)
     {
         m_paused = true;
@@ -823,22 +920,62 @@ void Game::Update(float dt)
     }
 
     // Game Over (third life lost): the entire world freezes — no enemy,
-    // boss, projectile, timer, or player updates run. Only the dev menu
-    // above stays live so testing jumps can still reset the run.
+    // boss, projectile, timer, or player updates run — and the dedicated
+    // GAME OVER menu owns ALL input (STATS / MAIN MENU / QUIT). The dev
+    // menu above stays live so testing jumps can still reset the run.
+    // The OS cursor returns for tab interaction, edge-triggered exactly
+    // once per game-over entry; DevJumpToWave hands it back to the
+    // reticle when the run resets.
     if (m_gameOver)
     {
+        if (!m_gameOverCursorOn)
+        {
+            m_gameOverCursorOn = true;
+            EnableCursor();
+            m_gameOverMenu.Open(m_score,
+                                static_cast<int>(m_gameTimer));
+        }
+        const GameOverMenu::Action action = m_gameOverMenu.Update();
+        if (action == GameOverMenu::Action::QuitToMenu)
+        {
+            ReturnToMainMenu();
+        }
+        else if (action == GameOverMenu::Action::Quit)
+        {
+            QuitGame();
+        }
         return;
     }
 
-    // Wave 5 is the final wave: once it AND the Final Round have
-    // genuinely completed, the game stops permanently. No enemy
-    // spawning/respawning, mini-wave progression, attack timers,
-    // projectiles, player input, or wave transitions run — the scene
-    // simply holds its last state. Only the dev menu above can still
-    // act, and a wave jump resets the stages, which resumes updates.
-    if (m_wave5Stage == Wave5Stage::Complete &&
-        m_finalRoundStage == FinalRoundStage::Complete)
+    // Victory (Wave 5 AND the Final Round genuinely complete, or the
+    // dev menu's CODE VICTORY override): the entire world freezes —
+    // no enemy, boss, projectile, timer, or player updates run — and
+    // the dedicated VICTORY menu owns ALL input (STATS / MAIN MENU /
+    // QUIT), identical to the GAME OVER block above. The dev menu stays
+    // live so testing jumps can still reset the run. The OS cursor
+    // returns for tab interaction, edge-triggered exactly once per
+    // victory entry; DevJumpToWave hands it back to the reticle when
+    // the run resets.
+    if (m_victoryOverride ||
+        (m_wave5Stage == Wave5Stage::Complete &&
+         m_finalRoundStage == FinalRoundStage::Complete))
     {
+        if (!m_victoryCursorOn)
+        {
+            m_victoryCursorOn = true;
+            EnableCursor();
+            m_victoryMenu.Open(m_score,
+                               static_cast<int>(m_gameTimer));
+        }
+        const VictoryMenu::Action action = m_victoryMenu.Update();
+        if (action == VictoryMenu::Action::QuitToMenu)
+        {
+            ReturnToMainMenu();
+        }
+        else if (action == VictoryMenu::Action::Quit)
+        {
+            QuitGame();
+        }
         return;
     }
 
@@ -1338,24 +1475,6 @@ void Game::Update(float dt)
     if (m_gameTimerRunning && gameplayLive && !m_gameOver)
     {
         m_gameTimer += dt;
-    }
-
-    // Shield-unlock banner decay (visual only).
-    if (m_shieldUnlockNoticeTimer > 0.0f)
-    {
-        m_shieldUnlockNoticeTimer -= dt;
-    }
-
-    // Wave-2 reward banner decay (visual only).
-    if (m_w2RewardNoticeTimer > 0.0f)
-    {
-        m_w2RewardNoticeTimer -= dt;
-    }
-
-    // Wave-4 stones-unlocked banner decay (visual only).
-    if (m_w4UnlockNoticeTimer > 0.0f)
-    {
-        m_w4UnlockNoticeTimer -= dt;
     }
 
     // 3g. Respawn destroyed enemies after ENEMY_RESPAWN_DELAY seconds —
@@ -2662,87 +2781,25 @@ void Game::Draw()
     // --------------------------------------------------------------------
     // 2. Screen Space (HUD / UI Outside Camera Mode)
     // --------------------------------------------------------------------
+    // Storyline intro: the card floats over the living backdrop, so the
+    // whole gameplay HUD pass (logo, wave banner, bars, icons, hearts,
+    // weapon column, boss bar) stays hidden for its 4 seconds.
+    if (m_storylineTimer <= 0.0f)
+    {
     // Title logo: full-menus artwork (kit pixel-font fallback inside).
     DrawHudLogo();
 
-    // Wave introduction: centered "WAVE n" — Wave 1 shows it during its
-    // announcement stage, Wave 2 during its preparation hold. Each intro
-    // runs exactly once: the W1 timer is armed once in the ctor and never
-    // resets, and Wave2Stage::Prep is entered a single time. m_waveNumber
-    // keeps the text data-driven for future waves.
-    const bool waveIntro =
-        (m_wave1Stage == WaveStage::Announcement && m_waveAnnouncementTimer > 0.0f) ||
-        m_wave2Stage == Wave2Stage::Prep ||
-        m_wave3Stage == Wave3Stage::Prep ||
-        m_wave4Stage == Wave4Stage::Prep ||
-        m_wave5Stage == Wave5Stage::Prep;
-    if (waveIntro)
-    {
-        const char* waveText = TextFormat("WAVE %d", m_waveNumber);
-        constexpr int waveFontSize = 52;
-        const int waveWidth = MeasureText(waveText, waveFontSize);
-        DrawText(waveText, (m_screenWidth - waveWidth) / 2,
-                 m_screenHeight / 2 - waveFontSize / 2,
-                 waveFontSize, RAYWHITE);
-    }
+    // Wave/final-battle introduction banners: "full waves transition.png"
+    // sprites over a darkened frozen scene (pixel-font fallback inside).
+    // Wave 1 shows it during its announcement stage, Waves 2-5 during
+    // their preparation holds, FINAL BATTLE during the boss Intro's
+    // banner hold — each intro runs exactly once.
+    DrawWaveIntro();
 
-    // Wave-1 reward banner: centered "NEW SHIELD UNLOCKED!" for a few
-    // seconds after genuine Wave-1 completion — same centered style as
-    // the wave introductions, in the title's gold.
-    if (m_shieldUnlockNoticeTimer > 0.0f)
-    {
-        constexpr const char* noticeText = "NEW SHIELD UNLOCKED!";
-        constexpr int noticeFontSize = 36;
-        const int noticeWidth = MeasureText(noticeText, noticeFontSize);
-        DrawText(noticeText, (m_screenWidth - noticeWidth) / 2,
-                 m_screenHeight / 2 - noticeFontSize / 2,
-                 noticeFontSize, GOLD);
-    }
-
-    // Wave-2 reward banner: same centered gold style as the shield
-    // notice, two stacked lines for the Weapon 5 + Acceleration unlocks.
-    if (m_w2RewardNoticeTimer > 0.0f)
-    {
-        constexpr const char* rewardLine1 = "W5 UNLOCKED";
-        constexpr const char* rewardLine2 = "ACCELERATION UNLOCKED";
-        constexpr int rewardFontSize = 30;
-        const int w1 = MeasureText(rewardLine1, rewardFontSize);
-        const int w2 = MeasureText(rewardLine2, rewardFontSize);
-        DrawText(rewardLine1, (m_screenWidth - w1) / 2,
-                 m_screenHeight / 2 - rewardFontSize - 6,
-                 rewardFontSize, GOLD);
-        DrawText(rewardLine2, (m_screenWidth - w2) / 2,
-                 m_screenHeight / 2 + 6,
-                 rewardFontSize, GOLD);
-    }
-
-    // Wave-4 unlock banner: same centered gold style, single line.
-    if (m_w4UnlockNoticeTimer > 0.0f)
-    {
-        constexpr const char* noticeText = "DAMAGE AND ENERGY STONES UNLOCKED";
-        constexpr int noticeFontSize = 26;
-        const int noticeWidth = MeasureText(noticeText, noticeFontSize);
-        DrawText(noticeText, (m_screenWidth - noticeWidth) / 2,
-                 m_screenHeight / 2 - noticeFontSize / 2,
-                 noticeFontSize, GOLD);
-    }
-
-    // Time Slow unlock notice: text-only, same centered gold style. It is
-    // shown from genuine Wave-4 completion through the Wave-5 intro and
-    // disappears the moment Wave-5 gameplay begins — no timer needed,
-    // the stage gates define its lifetime exactly.
-    if (m_timeSlowGenuineUnlock &&
-        m_wave4Stage == Wave4Stage::Complete &&
-        m_wave5Stage == Wave5Stage::Prep)
-    {
-        constexpr const char* noticeText =
-            "Time Slow & Orbit Splash & Weapon 4 Unlocked!";
-        constexpr int noticeFontSize = 24;
-        const int noticeWidth = MeasureText(noticeText, noticeFontSize);
-        DrawText(noticeText, (m_screenWidth - noticeWidth) / 2,
-                 m_screenHeight / 2 - noticeFontSize / 2 - 30,
-                 noticeFontSize, GOLD);
-    }
+    // (The old plain-text wave-reward banners — "NEW SHIELD UNLOCKED!",
+    // "W5/ACCELERATION UNLOCKED", "DAMAGE AND ENERGY STONES UNLOCKED",
+    // "Time Slow & Orbit Splash & Weapon 4 Unlocked!" — were retired:
+    // wave rewards are now presented by the RedeemScreen card overlay.)
 
     // --------------------------------------------------------------------
     // HUD — bottom-right stack (Starship Hull kit)
@@ -2789,15 +2846,30 @@ void Game::Draw()
     {
         m_boss.DrawHealthBar(m_screenWidth);
     }
+    } // m_storylineTimer <= 0.0f — HUD hidden during the intro card
+
+    // TRY AGAIN life-state sprite: shown only while a respawnable death
+    // is in its first RESPAWN_DELAY - RESPAWN_COUNTDOWN seconds — the
+    // final countdown seconds below stay pixel-identical to before.
+    DrawTryAgain();
 
     // Auto-respawn countdown: simple placeholder 3-2-1 during the
     // final RESPAWN_COUNTDOWN_SECONDS of the 5s death delay.
     DrawRespawnCountdown();
 
-    // Game Over overlay: frozen world + centered result readout.
+    // Game Over menu: frozen world + asset-driven tab strip.
     if (m_gameOver)
     {
-        DrawGameOver();
+        m_gameOverMenu.Draw();
+    }
+
+    // Victory menu: same overlay contract — drawn whenever the victory
+    // block above owns the screen (natural completion or CODE VICTORY).
+    if (m_victoryOverride ||
+        (m_wave5Stage == Wave5Stage::Complete &&
+         m_finalRoundStage == FinalRoundStage::Complete))
+    {
+        m_victoryMenu.Draw();
     }
 
     // (The old CONTROLS legend and enemy enable-state readouts were
@@ -2806,24 +2878,18 @@ void Game::Draw()
 
     // Aiming reticle: last HUD element before the GAME OVER overlay so it
     // stays on top of world + HUD but never covers the death message.
-    // Suppressed while paused — the Pause Menu shows the real OS cursor
-    // instead, and two pointers would fight for attention.
-    if (!m_player.m_isDead && !m_paused)
+    // Suppressed while paused or while the redeem screen owns the pointer
+    // — those states show the real OS cursor instead, and two pointers
+    // would fight for attention.
+    if (!m_player.m_isDead && !m_paused && !m_redeem.IsOpen() &&
+        m_storylineTimer <= 0.0f)
     {
         DrawReticle();
     }
 
-    // GAME OVER overlay — visible only while the player is dead
-    if (m_player.m_isDead)
-    {
-        constexpr const char* gameOverText = "GAME OVER";
-        constexpr int fontSize = 64;
-        const int textWidth = MeasureText(gameOverText, fontSize);
-        DrawText(gameOverText,
-                 (m_screenWidth - textWidth) / 2,
-                 m_screenHeight / 2 - fontSize / 2,
-                 fontSize, RED);
-    }
+    // (No written GAME OVER text during death: the terminal case is
+    // covered by DrawGameOver() under m_gameOver, and respawnable
+    // deaths show the TRY AGAIN sprite instead.)
 
     // Galaxy warp overlay: covers world + HUD at peak, drawn last so the
     // transition reads as a full-screen event. Hidden again at t=1.
@@ -2848,6 +2914,23 @@ void Game::Draw()
     {
         m_pauseMenu.Draw();
     }
+
+    // Redeem reward screen — modal overlay while open (cards / info).
+    if (m_redeem.IsOpen())
+    {
+        m_redeem.Draw();
+    }
+
+    // Storyline intro card — topmost while armed (fresh-run opening only).
+    if (m_storylineTimer > 0.0f && m_storyline.id != 0)
+    {
+        DrawStoryline();
+    }
+
+    // Storyline -> Wave-1 fade: black veil lifting over the running
+    // Wave-1 announcement (same ease-out envelope as the other flashes).
+    DrawScreenFlash(m_storylineFadeTimer, STORYLINE_FADE_DURATION,
+                    Color{ 0, 0, 0, 255 });
 
     EndDrawing();
 }
@@ -4733,6 +4816,19 @@ void Game::UpdateEnemyRespawns(float dt)
 }
 
 // ----------------------------------------------------------------------------
+// CenterPlayerOnScreen — wave-start reposition ONLY: drops the ship on the
+// exact screen centre (the camera target IS the screen centre, and the
+// camera keeps lerping onto the ship so the world does not jump) at the
+// moment each wave's transition countdown ends. This is NOT a respawn:
+// health, lives, score, weapons, abilities, and resources are all
+// preserved — only m_position changes.
+// ----------------------------------------------------------------------------
+void Game::CenterPlayerOnScreen()
+{
+    m_player.m_position = m_camera.target;
+}
+
+// ----------------------------------------------------------------------------
 // Wave Progression
 // ----------------------------------------------------------------------------
 // Wave 1 fields three enemies: the centered "WAVE 1" announcement runs
@@ -4775,6 +4871,7 @@ void Game::UpdateWave1(float dt)
                                      BOMBER_SPAWN_ASTEROID_CLEARANCE))
             {
                 m_wave1Stage = WaveStage::Fighter;
+                CenterPlayerOnScreen(); // wave-start reposition, no respawn
                 // The run-wide playtimer arms ONCE — on the first
                 // gameplay frame of a fresh run. A Wave-1 death restart
                 // re-enters this transition with the clock already
@@ -4833,10 +4930,9 @@ void Game::UpdateWave1(float dt)
                 // wanderer (wide roam bounds, 3.5s interval, 900px range).
                 m_bomber.SetWaveBehavior(0);
                 m_wave1Stage = WaveStage::Complete;
-                // Wave-1 reward: genuine completion unlocks Shield E once
-                // and raises the notification banner.
+                // Wave-1 reward: genuine completion unlocks Shield E once.
                 m_player.UnlockDirectionalShield();
-                m_shieldUnlockNoticeTimer = SHIELD_UNLOCK_NOTICE;
+                m_redeem.Open(1); // Front Shield card
             }
             else
             {
@@ -4853,10 +4949,9 @@ void Game::UpdateWave1(float dt)
         {
             m_bomber.SetWaveBehavior(0);
             m_wave1Stage = WaveStage::Complete;
-            // Wave-1 reward: genuine completion unlocks Shield E once
-            // and raises the notification banner.
+            // Wave-1 reward: genuine completion unlocks Shield E once.
             m_player.UnlockDirectionalShield();
-            m_shieldUnlockNoticeTimer = SHIELD_UNLOCK_NOTICE;
+            m_redeem.Open(1); // Front Shield card
         }
         break;
 
@@ -4888,7 +4983,7 @@ void Game::UpdateWave2(float dt)
         {
             m_wave2Stage = Wave2Stage::Prep;
             m_waveNumber = 2;              // intro text reads "WAVE 2"
-            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            ArmWavePrepHold();
             // 3-Life snapshot: Wave 2's start score — a death here
             // discards only Wave-2 earnings on restart.
             m_levelStartScore = m_score;
@@ -4908,6 +5003,7 @@ void Game::UpdateWave2(float dt)
                                      bomberPos, BOMBER_SPAWN_ASTEROID_CLEARANCE))
             {
                 m_wave2Stage = Wave2Stage::MiniWave1;
+                CenterPlayerOnScreen(); // wave-start reposition, no respawn
 
                 // Mini-Wave 1: Type 1 Fighter + Type 2 Torpedo Ship.
                 // Wave-2 profile: normal behavior dialed down slightly —
@@ -4986,7 +5082,7 @@ void Game::UpdateWave2(float dt)
             // the acceleration mechanic.
             m_unlocks.Unlock(SessionReward::Weapon5);
             m_unlocks.Unlock(SessionReward::AccelerationBar);
-            m_w2RewardNoticeTimer = W2_REWARD_NOTICE;
+            m_redeem.Open(2); // Rocket + Acceleration cards
         }
         break;
 
@@ -5015,7 +5111,7 @@ void Game::UpdateWave3(float dt)
         {
             m_wave3Stage = Wave3Stage::Prep;
             m_waveNumber = 3;                  // intro text reads "WAVE 3"
-            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            ArmWavePrepHold();
             m_levelStartScore = m_score;
             BuildW3Roster();
         }
@@ -5048,6 +5144,7 @@ void Game::UpdateWave3(float dt)
                 m_enemy2FighterEnabled = false;
 
                 m_wave3Stage = Wave3Stage::Active;
+                CenterPlayerOnScreen(); // wave-start reposition, no respawn
                 m_w3MiniWave = 0;      // first mini-wave (2 enemies)
                 m_w3SpawnClock = 0.0f;
             }
@@ -5069,6 +5166,7 @@ void Game::UpdateWave3(float dt)
             m_enemy2FrigateEnabled = true;
             m_enemy2FighterEnabled = true;
             m_wave3Stage = Wave3Stage::Complete;
+            m_redeem.Open(3); // Damage Booster + Energy Wave cards
         }
         break;
 
@@ -5959,7 +6057,7 @@ void Game::UpdateWave4(float dt)
         {
             m_wave4Stage = Wave4Stage::Prep;
             m_waveNumber = 4;                  // intro text reads "WAVE 4"
-            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            ArmWavePrepHold();
             m_levelStartScore = m_score;
             // Wave-4 session rewards: E Shield, Acceleration Bar, and
             // Rocket (Weapon 5) must all be usable for the whole wave no
@@ -5976,7 +6074,6 @@ void Game::UpdateWave4(float dt)
             // transition serves normal progression AND dev-menu jumps.
             m_unlocks.Unlock(SessionReward::DamageStones);
             m_unlocks.Unlock(SessionReward::EnergyWave);
-            m_w4UnlockNoticeTimer = W4_UNLOCK_NOTICE;
             BuildW4Roster();
         }
         break;
@@ -6014,6 +6111,7 @@ void Game::UpdateWave4(float dt)
                 m_enemy2FighterEnabled = false;
 
                 m_wave4Stage = Wave4Stage::Active;
+                CenterPlayerOnScreen(); // wave-start reposition, no respawn
                 m_w4MiniWave = 0;      // first mini-wave (2 enemies)
                 m_w4SpawnClock = 0.0f;
             }
@@ -6043,7 +6141,7 @@ void Game::UpdateWave4(float dt)
             // progression — the dev menu grants it explicitly instead.
             m_unlocks.Unlock(SessionReward::TimeSlow);
             m_unlocks.Unlock(SessionReward::OrbitSplash);
-            m_timeSlowGenuineUnlock = true;
+            m_redeem.Open(4); // Time Slow + Orbit Splash + Zapper cards
         }
         break;
 
@@ -6063,8 +6161,9 @@ void Game::UpdateWave4(float dt)
 // completion needs 8 genuine T1 + 8 genuine T2 kills plus the bomber's
 // FINAL genuine kill — early bomber kills respawn and never count.
 // Complete is terminal and permanent: Game::Update stops running all
-// gameplay the moment this stage is reached. Wave 5 grants no new
-// rewards — the redemption system is not implemented yet.
+// gameplay the moment this stage is reached. Completion opens the
+// RedeemScreen (Teleport + Auto Cannon + Magnus cards) before the
+// Final Round intro begins.
 // ----------------------------------------------------------------------------
 void Game::UpdateWave5(float dt)
 {
@@ -6075,7 +6174,7 @@ void Game::UpdateWave5(float dt)
         {
             m_wave5Stage = Wave5Stage::Prep;
             m_waveNumber = 5;                  // intro text reads "WAVE 5"
-            m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+            ArmWavePrepHold();
             m_levelStartScore = m_score;
             BuildW5Roster();
         }
@@ -6101,6 +6200,7 @@ void Game::UpdateWave5(float dt)
                 m_enemy2FighterEnabled = false;
 
                 m_wave5Stage = Wave5Stage::Active;
+                CenterPlayerOnScreen(); // wave-start reposition, no respawn
                 m_w5MiniWave = 0;      // first mini-wave (2 enemies)
                 m_w5SpawnClock = 0.0f;
             }
@@ -6136,6 +6236,7 @@ void Game::UpdateWave5(float dt)
             // Galaxy and the Magnet Stone are Final-Round-only pickups.
             m_unlocks.Unlock(SessionReward::TeleportGalaxy);
             m_unlocks.Unlock(SessionReward::MagnetStone);
+            m_redeem.Open(5); // Teleport + Auto Cannon + Magnus cards
             m_finalRoundStage = FinalRoundStage::Intro;
             m_finalRoundTimer = 0.0f;
             PrepareFinalRound();
@@ -6246,6 +6347,13 @@ void Game::PrepareFinalRound()
     // the first depletion/restore transitions are detected cleanly.
     PlayBossEntranceSound();
     m_bossShieldWasUp = m_boss.ShieldUp();
+
+    // FINAL BATTLE transition: same 3s hold the wave Preps use — the
+    // banner timer gates UpdateFinalRound's Intro clock and the shared
+    // respawn-prep hold suppresses shooting/ordnance for the window.
+    m_finalBattleBannerTimer = WAVE_INTRO_DURATION;
+    m_respawnPrepTimer = WAVE_INTRO_DURATION;
+    m_waveIntroWindow = WAVE_INTRO_DURATION;
 }
 
 // ----------------------------------------------------------------------------
@@ -6262,6 +6370,23 @@ void Game::UpdateFinalRound(float dt)
         break;
 
     case FinalRoundStage::Intro:
+        // FINAL BATTLE banner hold: the transition sprite owns the screen
+        // while the boss stays parked at its entrance point. The stage
+        // clock does not advance, so the boss's own INTRO_DURATION flight
+        // still plays in full once the banner lifts. m_respawnPrepTimer
+        // (armed for the same window in PrepareFinalRound) suppresses
+        // shooting and ordnance exactly like the wave Prep holds.
+        if (m_finalBattleBannerTimer > 0.0f)
+        {
+            m_finalBattleBannerTimer -= dt;
+            if (m_finalBattleBannerTimer <= 0.0f)
+            {
+                // FINAL BATTLE begins: same wave-start reposition as every
+                // other wave — position only, nothing else resets.
+                CenterPlayerOnScreen();
+            }
+            break;
+        }
         m_finalRoundTimer += dt;
         // Low-health protection: while enemies are suppressed (or the
         // post-respawn hold is up) the boss holds position — it must not
@@ -7350,7 +7475,7 @@ void Game::UpdateDevMenu()
         return;
     }
 
-    constexpr int ITEM_COUNT = 7; // WAVE 1..5 + FINAL BOSS + BACK
+    constexpr int ITEM_COUNT = 8; // WAVE 1..5 + FINAL BOSS + CODE VICTORY + BACK
     if (IsKeyPressed(KEY_UP)   || IsKeyPressed(KEY_W))
     {
         m_devMenuSelection = (m_devMenuSelection + ITEM_COUNT - 1) % ITEM_COUNT;
@@ -7362,12 +7487,26 @@ void Game::UpdateDevMenu()
 
     if (IsKeyPressed(KEY_ENTER))
     {
-        if (m_devMenuSelection >= 6) // BACK — close, resume untouched
+        if (m_devMenuSelection >= 7) // BACK — close, resume untouched
         {
             m_devMenuOpen = false;
             return;
         }
+        if (m_devMenuSelection == 6) // CODE VICTORY — arm the menu directly
+        {
+            m_victoryOverride = true;
+            m_devMenuOpen = false;
+            return;
+        }
         DevJumpToWave(m_devMenuSelection + 1);
+        // Redeem gate: jumping to wave N presents wave N-1's reward cards
+        // first — the selection index doubles as the completed-wave
+        // number (selection 1 = Wave 2 -> Wave 1 rewards ... selection 5
+        // = Final Battle -> Wave 5 rewards). Wave 1 has no predecessor.
+        if (m_devMenuSelection >= 1)
+        {
+            m_redeem.Open(m_devMenuSelection);
+        }
         m_devMenuOpen = false;
     }
 }
@@ -7381,6 +7520,16 @@ void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
     {
         m_lives = STARTING_LIVES;
         m_gameOver = false;
+        // A fresh run also ends any GAME OVER menu session: hand the
+        // pointer back to the gameplay reticle (edge-paired with the
+        // EnableCursor in the m_gameOver update block).
+        m_gameOverCursorOn = false;
+        DisableCursor();
+        // Same hand-back for a VICTORY menu session — including the
+        // dev menu's CODE VICTORY override, which must not leak into
+        // the next run.
+        m_victoryCursorOn = false;
+        m_victoryOverride = false;
         m_lifeAnimIndex = -1;
         m_lifeAnimTimer = 0.0f;
         // A Testing-Menu launch is an independent run: score and the
@@ -7458,7 +7607,6 @@ void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
     m_energyWaveFxTimer = 0.0f;
     m_energyWaveCharging = false;
     m_energyWaveChargeRadius = 0.0f;
-    m_w4UnlockNoticeTimer = 0.0f;
     m_w4T3WasAlive = false;
     m_w4T3bWasAlive = false;
     m_respawnTimer = 0.0f; // a wave jump/restart cancels any pending respawn
@@ -7503,8 +7651,8 @@ void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
         m_player.m_weapon = Player::WeaponType::None;
     }
 
-    // Stale timers/notices: respawn clocks back to their initial values,
-    // reward banners cleared, activation grace restarted, Wave-1 intro
+    // Stale timers: respawn clocks back to their initial values,
+    // activation grace restarted, Wave-1 intro
     // re-armed (W2/W3 intros run on their own Prep holds instead).
     m_enemy1RespawnTimer = ENEMY_RESPAWN_DELAY;
     m_frigateRespawnTimer = ENEMY_RESPAWN_DELAY;
@@ -7513,11 +7661,25 @@ void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
     m_enemy2FrigateRespawnTimer = ENEMY_RESPAWN_DELAY;
     m_enemy2FighterRespawnTimer = ENEMY_RESPAWN_DELAY;
     m_bomberRespawnTimer = BOMBER_RESPAWN_DELAY;
-    m_shieldUnlockNoticeTimer = 0.0f;
-    m_w2RewardNoticeTimer = 0.0f;
     m_respawnPrepTimer = 0.0f;
     m_enemyActivateTimer = ENEMY_ACTIVATION_DELAY;
-    m_waveAnnouncementTimer = WAVE_INTRO_DURATION;
+    // Wave-1's banner window is this announcement timer; a TRY AGAIN
+    // respawn flagged m_fastWaveIntro shortens it (and consumes the
+    // flag — Waves 2-5 keep it for their Prep hold instead).
+    m_waveAnnouncementTimer =
+        (m_fastWaveIntro && wave == 1) ? RESPAWN_WAVE_INTRO_SECONDS
+                                       : WAVE_INTRO_DURATION;
+    m_waveIntroWindow = m_waveAnnouncementTimer;
+    if (wave == 1)
+    {
+        m_fastWaveIntro = false;
+    }
+    // Storyline card is a fresh-run beat only — any wave jump (dev menu
+    // or life-loss restart) leaves it disarmed and resets the dialogue.
+    m_storylineTimer = 0.0f;
+    m_storylineFadeTimer = 0.0f;
+    m_storylineLine = 0;
+    m_storylineReveal = 0.0f;
 
     // --- Re-enter through the normal stage transitions ---
     if (wave == 1)
@@ -7582,9 +7744,8 @@ void Game::DevJumpToWave(int wave, bool testingGrants, bool freshRun)
         // Weapon 5, Damage Booster, Energy Wave, Acceleration, and the
         // E-key shield (same grant set the Wave-4 entry transition makes).
         // These set ONLY in-memory unlock bits: the registry resets every
-        // session, no wave is marked genuinely completed
-        // (m_timeSlowGenuineUnlock stays false, so no unlock notice
-        // fires), and no kill/score state is touched. Genuine sources are
+        // session, no wave is marked genuinely completed, and no
+        // kill/score state is touched. Genuine sources are
         // unchanged: Wave-1 completion (E shield), Wave-2 completion
         // (Weapon 5 + Acceleration), Wave-4 entry (DamageStones/
         // EnergyWave + the same three), Wave-4 Active->Complete (Time
@@ -7713,13 +7874,37 @@ void Game::PerformRespawn()
     if (m_finalRoundStage != FinalRoundStage::Inactive)
     {
         m_player.Respawn(m_camera);
+        m_respawnPrepTimer = RESPAWN_PREP_DELAY;
     }
     else
     {
+        // TRY AGAIN fast return: flag the restarted wave's intro arm to
+        // run on the shortened window. Wave 1 consumes it inside the
+        // jump's announcement arm; Waves 2-5 consume it at their
+        // Inactive->Prep hold on the next update.
+        m_fastWaveIntro = true;
         RestartCurrentLevel();
         m_player.Respawn(m_camera);
+        // Wave-1's only banner window is the announcement itself; its
+        // prep hold still gets the short window for symmetry. Waves
+        // 2-5 re-arm this same value (and the flag) at Prep entry.
+        m_respawnPrepTimer = RESPAWN_WAVE_INTRO_SECONDS;
     }
-    m_respawnPrepTimer = RESPAWN_PREP_DELAY;
+}
+
+// ----------------------------------------------------------------------------
+// ArmWavePrepHold — the shared wave-Prep hold every wave intro uses
+// (Waves 2-5 banner window AND the post-respawn enemy grace). Normally
+// 3s; when a TRY AGAIN respawn flagged m_fastWaveIntro the hold runs on
+// the shortened window and the flag is consumed so later transitions
+// return to normal timing.
+// ----------------------------------------------------------------------------
+void Game::ArmWavePrepHold()
+{
+    m_respawnPrepTimer = m_fastWaveIntro ? RESPAWN_WAVE_INTRO_SECONDS
+                                         : RESPAWN_PREP_DELAY;
+    m_waveIntroWindow = m_respawnPrepTimer;
+    m_fastWaveIntro = false;
 }
 
 // ----------------------------------------------------------------------------
@@ -7732,7 +7917,7 @@ void Game::PerformRespawn()
 // ----------------------------------------------------------------------------
 bool Game::CanOpenPauseMenu() const
 {
-    if (m_gameOver)
+    if (m_gameOver || m_victoryOverride)
     {
         return false;
     }
@@ -7779,6 +7964,80 @@ void Game::ReturnToMainMenu()
 }
 
 // ----------------------------------------------------------------------------
+// UpdateStoryline — Commander transmission intro (fresh runs only).
+// While armed it owns ALL input: the living backdrop (background +
+// asteroid drift) keeps animating, the typewriter reveals the current
+// sentence, and a left-click either completes the typing, advances to
+// the next sentence, or — after the final one — ends the intro and arms
+// the Wave-1 fade. Because Game::Update returns immediately after this
+// call, clicks can never leak into gameplay (no shooting, pause icon,
+// or dev menu) and no wave timer can advance.
+// ----------------------------------------------------------------------------
+void Game::UpdateStoryline(float dt)
+{
+    // NOTE: the OS cursor is enabled ONCE by StartNewGame when the intro
+    // arms — never per-frame here. Re-issuing glfwSetInputMode every
+    // frame while leaving GLFW_CURSOR_DISABLED kept re-asserting the
+    // cursor mode and made the pointer lag/stick near centre.
+    m_background.Update(dt, m_camera);
+    for (Asteroid& asteroid : m_asteroids)
+    {
+        asteroid.Update(dt);
+    }
+
+    const int lineIndex =
+        std::clamp(m_storylineLine, 0, STORYLINE_LINE_COUNT - 1);
+    const char* line = STORYLINE_LINES[lineIndex];
+    const float lineLength =
+        static_cast<float>(std::char_traits<char>::length(line));
+    if (m_storylineReveal < lineLength)
+    {
+        m_storylineReveal = std::min(
+            lineLength,
+            m_storylineReveal + dt * STORYLINE_TYPE_CHARS_PER_SECOND);
+    }
+
+    if (!IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    {
+        return;
+    }
+    // SKIP wins over dialogue advance and works mid-typing; the click is
+    // consumed here so it can never also advance a sentence.
+    if (PointInStorySkip(GetMousePosition()))
+    {
+        FinishStoryline();
+        return;
+    }
+    if (m_storylineReveal < lineLength)
+    {
+        m_storylineReveal = lineLength;   // click completes the line
+    }
+    else if (lineIndex + 1 < STORYLINE_LINE_COUNT)
+    {
+        m_storylineLine = lineIndex + 1;  // next sentence types fresh
+        m_storylineReveal = 0.0f;
+    }
+    else
+    {
+        // Final sentence fully shown + click: end the intro.
+        FinishStoryline();
+    }
+}
+
+// ----------------------------------------------------------------------------
+// FinishStoryline — shared exit for both storyline endings (final
+// sentence click-through and the SKIP button): disarm the intro, arm the
+// Wave-1 fade, and hand the cursor back to the gameplay reticle. Runs at
+// most once because the arming flag is cleared on the same frame.
+// ----------------------------------------------------------------------------
+void Game::FinishStoryline()
+{
+    m_storylineTimer = 0.0f;
+    m_storylineFadeTimer = STORYLINE_FADE_DURATION;
+    DisableCursor();
+}
+
+// ----------------------------------------------------------------------------
 // StartNewGame — Main Menu START. Resets every run-scoped value through the
 // same path the Testing Menu's Wave-1 jump uses (freshRun=true, no testing
 // grants): lives restored, Game Over cleared, score + run timer zeroed,
@@ -7794,6 +8053,16 @@ void Game::StartNewGame()
     // Hand control back to gameplay: hide the OS cursor for the reticle.
     DisableCursor();
     DevJumpToWave(1, false, true);
+    // Fresh run only: the storyline dialogue precedes Wave 1's
+    // announcement. m_storylineTimer is an arming flag (>0 = intro
+    // active), not a countdown — the player controls its lifetime.
+    m_storylineTimer = 1.0f;
+    m_storylineLine = 0;
+    m_storylineReveal = 0.0f;
+    // The intro is mouse-driven and the reticle stays suppressed for its
+    // whole duration, so hand the OS cursor back exactly once here —
+    // per-frame re-assertion in UpdateStoryline caused cursor lag.
+    EnableCursor();
 }
 
 // ----------------------------------------------------------------------------
@@ -7816,7 +8085,7 @@ void Game::DrawDevMenu() const
     constexpr int FONT_SIZE = 20;
     constexpr int ROW_H = 32;
     constexpr int PANEL_W = 360;
-    constexpr int PANEL_H = 78 + ROW_H * 7 + 34;
+    constexpr int PANEL_H = 78 + ROW_H * 8 + 34;
 
     const int px = (m_screenWidth - PANEL_W) / 2;
     const int py = (m_screenHeight - PANEL_H) / 2;
@@ -7830,8 +8099,9 @@ void Game::DrawDevMenu() const
 
     static constexpr const char* ITEMS[] = { "WAVE 1", "WAVE 2", "WAVE 3",
                                              "WAVE 4", "WAVE 5",
-                                             "FINAL BOSS", "BACK" };
-    for (int i = 0; i < 7; ++i)
+                                             "FINAL BOSS", "CODE VICTORY",
+                                             "BACK" };
+    for (int i = 0; i < 8; ++i)
     {
         const bool sel = (i == m_devMenuSelection);
         const Color col = sel ? YELLOW : LIGHTGRAY;

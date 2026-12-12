@@ -1,35 +1,24 @@
-// Game.h
-// Purpose: Defines the Game class, which is the central coordinator for SPACEWAR.
-// It owns the main game state, the player, all active projectiles, enemies,
-// asteroids, the boss, and the AssetManager.
+// ----------------------------------------------------------------------------
+// Game.h — SPACEWAR central game coordinator
 //
-// GameState Enum:
-// - Menu: Title screen / main menu.
-// - Playing: Active gameplay.
-// - Paused: Game paused by the player.
-// - GameOver: Player defeated.
-// - Victory: Boss defeated.
+// Game owns the entire run: the world (camera, background, asteroid
+// field, black hole, galaxy transport), every combatant and projectile,
+// the six-wave progression state machines (Wave 1-5 + Final Round boss),
+// the life/score/run-timer bookkeeping, and every screen-level overlay
+// (Main Menu, Pause, Options, Redeem, Storyline, Game Over, Victory,
+// dev menu). main.cpp only creates the window/audio device and calls
+// Game::Init/Run; all state transitions funnel through Update() and all
+// rendering through Draw().
+// ----------------------------------------------------------------------------
 //
-// Attributes:
-// - screenWidth: Width of the game window in pixels.
-// - screenHeight: Height of the game window in pixels.
-// - currentState: Current state of the game (Menu, Playing, Paused, GameOver, Victory).
-// - player: The player-controlled spaceship.
-// - bullets: Collection of active player and enemy bullets.
-// - enemies: Collection of active standard enemy spaceships.
-// - asteroids: Collection of active asteroid obstacles.
-// - boss: The main boss enemy.
-// - assetManager: Centralized manager for textures, fonts, and audio.
+// Screens and their update gates (checked in order inside Update):
+//   Main Menu -> Storyline intro -> waves 1-5 -> Final Round ->
+//   Game Over / Victory -> back to Main Menu. Pause, Redeem, dev menu,
+//   TRY AGAIN, and wave-transition holds suspend subsets of gameplay
+//   without leaving the run.
 //
-// Methods:
-// - Init(): Initializes the window, assets, and starting game objects.
-// - Run(): Executes the main game loop.
-// - Update(float deltaTime): Updates all active game objects for the current frame.
-// - Draw(): Renders the current game state and all active objects.
-// - HandleInput(): Processes global input (e.g., pause, menu navigation).
-// - CheckCollisions(): Checks and resolves collisions between entities.
-// - SpawnEnemies(): Spawns new enemy waves and asteroids.
-// - ChangeGameState(GameState newState): Transitions between game states.
+// Lifetime: constructed once after raylib init; member objects own
+// their own GPU/audio resources (RAII unload in destructors).
 
 #pragma once
 
@@ -40,7 +29,6 @@
 #include "Enemy.h"
 #include "Asteroid.h"
 #include "Boss.h"
-#include "AssetManager.h"
 #include "HealingStone.h"
 #include "Wave4Stone.h"
 #include "MagnetStone.h"
@@ -56,19 +44,58 @@
 #include "HighScore.h"
 #include "MainMenu.h"
 #include "PauseMenu.h"
+#include "RedeemScreen.h"
+#include "GameOverMenu.h"
+#include "VictoryMenu.h"
+#include "MusicDirector.h"
 
-enum class GameState
+// Commander transmission for the storyline intro. Shared by
+// Game::UpdateStoryline (typewriter advancement + click handling) and
+// Game::DrawStoryline (rendering) so the script lives in exactly one
+// place. Exact wording is contractual — do not rephrase.
+inline constexpr const char* STORYLINE_LINES[] =
 {
-    Menu,
-    Playing,
-    Paused,
-    GameOver,
-    Victory
+    "The outer colonies have gone silent. Whatever crossed our borders isn't passing through. It's coming here.",
+    "We've lost contact with entire defense sectors.",
+    "Our fleets have fallen, and Earth is running out of time.",
+    "We've faced threats before, but nothing like this.",
+    "They're not here to conquer territory. They're here to claim a new home.",
+    "You know what's at stake.",
+    "You've always been our strongest line of defense, and right now, you're all we have left.",
+    "I'm not asking you to win a war alone.",
+    "I'm asking you to give Earth a chance.",
+    "Hold the line, pilot. Earth is counting on you."
 };
+inline constexpr int STORYLINE_LINE_COUNT =
+    static_cast<int>(sizeof(STORYLINE_LINES) / sizeof(STORYLINE_LINES[0]));
 
 #include "raylib.h"
 #include "Player.h"
 
+// Storyline SKIP button: small plate at the top-right corner, outside
+// the bottom-anchored dialogue panel. Shared by Game::UpdateStoryline
+// (hit-test) and Game::DrawStoryline (draw + hover feedback), same
+// pattern as PointInPauseIcon in UiKit.h.
+constexpr int STORY_SKIP_WIDTH  = 96;
+constexpr int STORY_SKIP_HEIGHT = 34;
+constexpr int STORY_SKIP_MARGIN = 20;
+inline Rectangle StorySkipRect()
+{
+    return Rectangle{
+        static_cast<float>(GetScreenWidth()) - STORY_SKIP_MARGIN - STORY_SKIP_WIDTH,
+        static_cast<float>(STORY_SKIP_MARGIN),
+        static_cast<float>(STORY_SKIP_WIDTH),
+        static_cast<float>(STORY_SKIP_HEIGHT) };
+}
+inline bool PointInStorySkip(Vector2 p)
+{
+    const Rectangle r = StorySkipRect();
+    return p.x >= r.x && p.x <= r.x + r.width &&
+           p.y >= r.y && p.y <= r.y + r.height;
+}
+
+// Central coordinator: owns the world, all entities, wave
+// progression, run bookkeeping, and every screen overlay.
 class Game
 {
 
@@ -97,6 +124,41 @@ private:
     // CanOpenPauseMenu allows) and only its own actions close it —
     // ESC still quits the application.
     PauseMenu m_pauseMenu;
+
+    // GAME OVER menu (third-life loss): owns the frozen end-of-run
+    // screen — STATS / MAIN MENU / QUIT tabs from "game over
+    // assets.png". While m_gameOver is set every gameplay update is
+    // suspended exactly like the pause menu; the menu reports a single
+    // Action per Update() and Game performs the real transition.
+    // m_gameOverCursorOn edge-tracks the OS cursor hand-off so
+    // EnableCursor is issued exactly once per game-over entry.
+    GameOverMenu m_gameOverMenu;
+    bool         m_gameOverCursorOn = false;
+
+    // VICTORY menu (Final Boss defeated): owns the frozen end-of-run
+    // screen — STATS / MAIN MENU / QUIT tabs from "victory
+    // asset.png". Same contract as the GAME OVER menu: every gameplay
+    // update is suspended while it is armed and it reports a single
+    // Action per Update(). m_victoryCursorOn edge-tracks the OS cursor
+    // hand-off exactly once per victory entry.
+    VictoryMenu m_victoryMenu;
+    bool        m_victoryCursorOn = false;
+    // Developer-testing override: the F10 "CODE VICTORY" entry arms the
+    // same menu + freeze without completing the Final Round — run state
+    // is otherwise untouched, and any wave jump clears it.
+    bool        m_victoryOverride = false;
+
+    // Background music: the director owns both looping streams and
+    // crossfades between them; Game only reports which screen is
+    // showing once per frame in Update().
+    MusicDirector m_music;
+
+    // Wave-reward redeem overlay: opens the moment a wave completes
+    // (and on dev-menu jumps to wave N>1, showing wave N-1's cards).
+    // While IsOpen() every gameplay update is suspended exactly like
+    // the pause menu; LEFT ARROW can reopen the latest set after a
+    // 10s cooldown.
+    RedeemScreen m_redeem;
 
     // Session unlock registry (declared before m_player so it is
     // constructed first — Game passes its address into the Player ctor).
@@ -179,7 +241,6 @@ private:
     Vector2 m_energyWaveOrigin;           // Ring centre (player pos at cast)
     bool  m_energyWaveCharging;           // Q held at full charge: ring growing
     float m_energyWaveChargeRadius;       // Current charging-ring radius (px)
-    float m_w4UnlockNoticeTimer;          // "STONES UNLOCKED" banner time (s)
     std::vector<char> m_w4DropWasAlive;   // per-slot alive edge tracking
     bool  m_w4T3WasAlive;                 // m_bomber alive edge tracking
     bool  m_w4T3bWasAlive;                // m_bomber2 alive edge tracking
@@ -361,6 +422,15 @@ private:
     WaveStage m_wave1Stage;
     int       m_waveNumber;
     float     m_waveAnnouncementTimer; // seconds left on the intro text
+    // Armed length of the CURRENT wave-start banner window (announcement
+    // timer for Wave 1, shared prep hold for Waves 2-5, final banner for
+    // the boss intro). DrawWaveIntro's fade envelope reads it so a
+    // shortened TRY AGAIN return still fades in/out correctly.
+    float     m_waveIntroWindow = 3.0f;
+    // Set only by PerformRespawn's normal-level path: the next wave-intro
+    // arm site consumes it to run the banner on the shortened
+    // RESPAWN_WAVE_INTRO_SECONDS window instead of the usual 3s.
+    bool      m_fastWaveIntro = false;
 
     // Continuous game playtime (testing): arms when Wave-1 gameplay begins
     // (after the intro), accumulates across every wave/mini-wave, excludes
@@ -368,15 +438,6 @@ private:
     // enemy respawns. The value stays on the HUD for the whole run.
     float m_gameTimer;
     bool  m_gameTimerRunning;
-
-    // Wave-1 reward notice: > 0 shows the centered "NEW SHIELD UNLOCKED!"
-    // banner. Armed once when Wave 1 genuinely completes.
-    float m_shieldUnlockNoticeTimer;
-
-    // Wave-2 reward notice: > 0 shows the centered two-line
-    // "W5 UNLOCKED" / "ACCELERATION UNLOCKED" banner. Armed once when
-    // Wave 2 genuinely completes.
-    float m_w2RewardNoticeTimer;
 
     // Developer testing menu (F10): session-only wave-jump tool. While
     // open it owns all input and suspends every gameplay update. A wave
@@ -578,6 +639,11 @@ private:
     enum class FinalRoundStage { Inactive, Intro, Active, Defeat, Complete };
     FinalRoundStage m_finalRoundStage;
     float m_finalRoundTimer;    // intro/death stage clock (seconds)
+    // FINAL BATTLE banner hold: armed by PrepareFinalRound, counts down
+    // at the top of FinalRoundStage::Intro while the transition sprite
+    // owns the screen and the boss stays parked (m_respawnPrepTimer
+    // covers the same window, suppressing ordnance like wave Preps).
+    float m_finalBattleBannerTimer;
     float m_bossContactCooldown; // seconds until the next zone hit can deal damage
     Boss  m_boss;               // the Final Round boss entity
     bool  m_bossShieldWasUp;    // shield edge detector for activate/deplete SFX
@@ -624,14 +690,29 @@ private:
     float          m_timeSlowGray;    // smoothed grayscale mix (Time Slow)
     int            m_timeSlowLocGray;      // cached uGrayscale location
     int            m_timeSlowLocVignette;  // cached uVignette location
-    // True only when Time Slow was granted by GENUINE Wave-4 completion —
-    // gates the unlock notification so the dev-menu testing unlock never
-    // displays it. Session-scoped like the unlock itself.
-    bool           m_timeSlowGenuineUnlock;
-
     // Post-respawn preparation: armed once when the player respawns; while
     // > 0 enemies hold position and cannot attack or deal contact damage.
     float m_respawnPrepTimer;
+
+    // Storyline intro: armed ONLY by StartNewGame (Main Menu START) —
+    // never by dev-menu wave jumps or wave restarts. While
+    // m_storylineTimer is >0 it acts as an arming flag (NOT a
+    // countdown): Game::Update routes to UpdateStoryline and returns
+    // before any gameplay code, so Wave 1's announcement cannot start
+    // until the player finishes the dialogue and clicks through. The
+    // dialogue itself is player-driven — m_storylineLine indexes the
+    // current sentence and m_storylineReveal counts typed characters.
+    Texture2D m_storyline{};
+    float     m_storylineTimer = 0.0f;
+    float     m_storylineFadeTimer = 0.0f;
+    int       m_storylineLine = 0;
+    float     m_storylineReveal = 0.0f;
+
+    // Life-state sheet (assets/waves/life states.png): three sprites —
+    // VICTORY / GAME OVER / TRY AGAIN. Only TRY AGAIN is used so far,
+    // shown during the first part of a respawnable death (lives
+    // remaining); the last-3s countdown and Game Over are unchanged.
+    Texture2D m_lifeStates{};
 
     // 3-Life system: lives are shared across the entire run (Wave 1
     // through the Final Boss) and are lost ONLY when health reaches
@@ -707,6 +788,10 @@ private:
     void DrawGalaxyFlash() const;       // GameFX.cpp — 1s white flash on galaxy collect
     void DrawScreenFlash(float timer, float duration, Color color) const; // shared flash primitive
     void DrawHudLogo() const;           // SPACEWAR logo art, top-left
+    void DrawWaveIntro() const;         // GameFX.cpp — wave/final banners
+    void UpdateStoryline(float dt);     // Game.cpp — typewriter + click advance
+    void FinishStoryline();             // Game.cpp — end intro -> Wave-1 fade
+    void DrawStoryline() const;         // GameFX.cpp — dialogue panel + text
     void DrawLifeHearts() const;        // 3-life HUD hearts + loss animation
     void PlayLifeLostSound();           // one-shot life-lost.wav
     void DrawPauseIcon() const;         // top-right pause button (clickable)
@@ -716,7 +801,7 @@ private:
     void DrawWeaponColumn() const;      // 4 weapon slots under the hearts
     void UpdateHudIconOrder();          // maintain m_hudIconOrder each frame
     void DrawRespawnCountdown() const;  // placeholder 3-2-1 in final 3s
-    void DrawGameOver() const;          // GAME OVER + final score/timer
+    void DrawTryAgain() const;          // GameFX.cpp — TRY AGAIN life-state sprite
 
     // Galaxy transportation (portal contact only — no key binding)
     void UpdateTransport(float dt);                    // warp timer + relocation
@@ -824,6 +909,7 @@ private:
     void UpdateBossEnemies(float dt);  // mini-wave director + roster AI/fire
     void UpdateBossBombers(float dt);  // T3 respawn lifecycle + launches
     void PrepareFinalRound();          // park sandbox enemies, init boss
+    void CenterPlayerOnScreen();       // wave-start reposition (no respawn)
     void BuildBossRoster();            // 2-2-3-3-4-4 mixed Type 1/2 roster
     void CheckBulletBossHits();        // player bullets vs boss body
     void CheckBossPlayerContact();     // protected-zone push + contact dmg
@@ -882,6 +968,7 @@ private:
     void ReturnToMainMenu();       // Pause Menu YES: discard run -> Main Menu
     void RestartCurrentLevel();   // life-loss restart: current wave only
     void PerformRespawn();        // 5s auto-respawn: level restart or boss resume
+    void ArmWavePrepHold();       // arm the shared wave-Prep hold + banner window
     void DrawDevMenu() const;
     void W3KillCredit(W3EnemySlot& slot); // genuine kill: score + counters
 

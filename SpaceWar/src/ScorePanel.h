@@ -13,6 +13,8 @@
 #include "HighScore.h"
 #include "raylib.h"
 
+// SCORE panel: leaderboard view of the persistent
+// HighScore record; read-only.
 class ScorePanel
 {
 public:

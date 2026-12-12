@@ -45,6 +45,8 @@ inline Color EnemyHitFlashTint(float flashFrac01, Color target = ENEMY_HIT_FLASH
         255 };
 }
 
+// Composed enemy sprite owner: animated engine strip +
+// static hull, sole owner of both textures.
 class EnemyShipVisual
 {
 private:

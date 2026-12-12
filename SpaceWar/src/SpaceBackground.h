@@ -30,6 +30,8 @@
 #include "raylib.h"
 #include <vector>
 
+// Infinite parallax backdrop: tiled base/starfield plus
+// fixed-position nebula, galaxies, planets, decor.
 class SpaceBackground
 {
 private:

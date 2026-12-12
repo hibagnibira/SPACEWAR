@@ -71,6 +71,8 @@ constexpr float DAMAGE_FLASH_DURATION = 0.15f;
 // Critical health threshold: below-or-equal triggers heartbeat + red blink
 constexpr float CRITICAL_HEALTH_THRESHOLD = 10.0f; // percent (health is 0-100)
 
+// Player ship: movement, weapons, shields, health,
+// engine/alarm audio, and reticle input.
 class Player
 {
     // Grant Game direct access to private attributes for camera tracking

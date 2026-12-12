@@ -12,6 +12,8 @@
 
 #include "raylib.h"
 
+// Shared AUDIO/CONTROLS options panel used by Main Menu
+// and Pause Menu; pending-vs-applied GameSettings flow.
 class OptionsPanel
 {
 public:

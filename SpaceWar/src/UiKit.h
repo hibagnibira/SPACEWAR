@@ -12,6 +12,8 @@
 #include "raylib.h"
 #include <unordered_map>
 
+// RAII singleton of the UI pack: sprites, BMFont
+// glyphs, and the click sound.
 struct UiKit
 {
     // Sprites (godot/ui_kit + png/ — same kit, 1x pixel size)
@@ -68,6 +70,11 @@ void DrawUiNineSlice(const Texture2D& tex, float x, float y, float w,
 // Plain stretched draw of any kit texture (slots, icons, separators).
 void DrawUiSprite(const Texture2D& tex, float x, float y, float w, float h,
                   Color tint);
+// Draw a sub-rectangle of a sprite sheet into dest preserving the
+// source's aspect ratio, centred inside dest (used by the menu sheets
+// whose inactive/activated tab sprites share layout slots).
+void DrawUiSheetSprite(const Texture2D& tex, Rectangle src,
+                       Rectangle dest, Color tint = WHITE);
 // BMFont text. scale is an integer pixel multiplier (1 = native 7px).
 int  PixelTextWidth(const char* text, int scale);
 void DrawPixelText(const char* text, int x, int y, int scale, Color color);
